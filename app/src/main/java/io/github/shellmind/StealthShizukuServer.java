@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
@@ -71,13 +72,19 @@ public class StealthShizukuServer extends IShizukuService.Stub {
                         .invoke(runtime, new Object[]{new String[]{"L"}});
             } catch (Throwable ignored) {}
             Looper.prepareMainLooper();
-            ShellUserService.prewarmSystemContextOnMainLooper();
-            System.out.println("[sm_shz_hub] systemContext prewarm: " + ShellUserService.getContextInitStatus());
             String csv = (args != null && args.length > 0) ? args[0] : "io.github.shellmind";
-            System.out.println("[sm_shz_hub] starting uid=" + Os.getuid() + " allowed=" + csv);
-            autoGrantShellMindPermissionsQuietly();
+            System.out.println("[sm_shz_hub] starting uid=" + Os.getuid() + " pid=" + android.os.Process.myPid() + " allowed=" + csv);
             StealthShizukuServer server = new StealthShizukuServer(csv);
             server.dispatchBinderToAllClients();
+            autoGrantShellMindPermissionsQuietly();
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    ShellUserService.prewarmSystemContextOnMainLooper();
+                    System.out.println("[sm_shz_hub] systemContext prewarm: " + ShellUserService.getContextInitStatus());
+                } catch (Throwable pt) {
+                    pt.printStackTrace(System.err);
+                }
+            });
 
             // 后台轻量心跳：若目标客户端稍后冷启动，自动补发一次 Binder
             Thread watcher = new Thread(() -> {
@@ -93,6 +100,8 @@ public class StealthShizukuServer extends IShizukuService.Stub {
 
             Looper.loop();
         } catch (Throwable t) {
+            t.printStackTrace(System.err);
+            System.err.flush();
             System.exit(1);
         }
     }
@@ -129,13 +138,20 @@ public class StealthShizukuServer extends IShizukuService.Stub {
 
             Object holder = null;
             for (Method m : am.getClass().getMethods()) {
-                if ("getContentProviderExternal".equals(m.getName())) {
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 4) {
-                        holder = m.invoke(am, authority, 0, token, "*sm_shz*");
-                    } else if (pts.length == 3) {
-                        holder = m.invoke(am, authority, 0, token);
-                    }
+                if (!"getContentProviderExternal".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 4
+                        && pts[0] == String.class
+                        && pts[1] == int.class
+                        && IBinder.class.isAssignableFrom(pts[2])
+                        && pts[3] == String.class) {
+                    holder = m.invoke(am, authority, 0, token, "*sm_shz*");
+                    break;
+                } else if (pts.length == 3
+                        && pts[0] == String.class
+                        && pts[1] == int.class
+                        && IBinder.class.isAssignableFrom(pts[2])) {
+                    holder = m.invoke(am, authority, 0, token);
                     break;
                 }
             }
@@ -148,9 +164,15 @@ public class StealthShizukuServer extends IShizukuService.Stub {
                 Class<?>[] pts = cm.getParameterTypes();
                 if (Build.VERSION.SDK_INT >= 31 && pts.length == 5
                         && pts[0].getName().equals("android.content.AttributionSource")) {
-                    AttributionSource attr = new AttributionSource.Builder(Os.getuid())
-                            .setPackageName("com.android.shell")
-                            .build();
+                    AttributionSource.Builder attrBuilder = new AttributionSource.Builder(Os.getuid())
+                            .setPackageName("com.android.shell");
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        try {
+                            Method setPid = AttributionSource.Builder.class.getMethod("setPid", int.class);
+                            setPid.invoke(attrBuilder, android.os.Process.myPid());
+                        } catch (Throwable ignored) {}
+                    }
+                    AttributionSource attr = attrBuilder.build();
                     cm.invoke(provider, attr, authority, "sendBinder", null, extras);
                     break;
                 } else if (pts.length == 5 && pts[0] == String.class) {
@@ -163,6 +185,7 @@ public class StealthShizukuServer extends IShizukuService.Stub {
             }
         } catch (Throwable err) {
             System.out.println("[sm_shz_hub] dispatch err (" + authority + "): " + err.getMessage());
+            err.printStackTrace(System.err);
         } finally {
             if (am != null) {
                 try {

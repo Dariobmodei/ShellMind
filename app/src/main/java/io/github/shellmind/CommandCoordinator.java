@@ -1308,6 +1308,7 @@ public class CommandCoordinator {
             if (shouldRouteExo && exoEnabled && (hasEngineHost || hasExoPair)) {
                 String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
                 String sessionTitle = resolveSessionTitleForDesktop(app, sessionId, text);
+                boolean skipLegacyStage1B = false;
 
                 // Stage 1A: 优先走引擎级原生多宿主接口 POST /api/exoskeleton/mobile/chat（USB/LAN/REMOTE E2EE 全自动）
                 if (hasEngineHost && !forceEscalateMainBrain) {
@@ -1391,22 +1392,29 @@ public class CommandCoordinator {
                         return;
                     }
                     // 仅当目标确实返回 404（旧版桌面工作台未升级 /api/exoskeleton/mobile/chat）时才兼容回落 Stage 1B；
-                    // 其他情况（如网络不可达、令牌失效、加密校验失败等）直接给出清晰原因，不再盲撞旧 hub_url 拖慢或弹旧版红卡。
+                    // 若手机端已配好本地 apiKey 且电脑当前不可达/离线（非 401/403 令牌错误），自动温和降级到手机本机 AI；
+                    // 否则直接给出清晰原因，不盲撞旧 hub_url。
                     if (ecr.status != 404) {
-                        String detailErr = (ecr.error != null && !ecr.error.trim().isEmpty())
-                                ? "（" + ecr.error.trim() + "）" : "";
-                        exoFailDetail = (ecr.status == 401 || ecr.status == 403)
-                                ? "电脑引擎拒绝了当前令牌，请在连接电脑弹窗里重新粘贴配对链接"
-                                : "暂未连上电脑外骨骼引擎，请检查电脑是否开机或切换网络通道" + detailErr;
-                        OverlayHudManager.updateStatus(app, "暂未连上电脑引擎", exoFailDetail);
-                        emitSystemNote(app, sessionId, exoFailDetail);
-                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
-                        return;
+                        boolean isAuthErr = (ecr.status == 401 || ecr.status == 403);
+                        if (!isAuthErr && !apiKey.isEmpty()) {
+                            skipLegacyStage1B = true;
+                            emitSystemNote(app, sessionId, "电脑当前未连上，已自动改用手机本机 AI 帮你处理。");
+                        } else {
+                            String detailErr = (ecr.error != null && !ecr.error.trim().isEmpty())
+                                    ? "（" + ecr.error.trim() + "）" : "";
+                            exoFailDetail = isAuthErr
+                                    ? "电脑引擎拒绝了当前令牌，请在连接电脑弹窗里重新粘贴配对链接"
+                                    : "暂未连上电脑外骨骼引擎，请检查电脑是否开机或切换网络通道" + detailErr;
+                            OverlayHudManager.updateStatus(app, "暂未连上电脑引擎", exoFailDetail);
+                            emitSystemNote(app, sessionId, exoFailDetail);
+                            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                            return;
+                        }
                     }
                 }
 
                 // Stage 1B: 兼容旧版桌面工作台 (/api/workbench-v2)
-                if (hasExoPair) {
+                if (!skipLegacyStage1B && hasExoPair) {
                     UiSink sOldProg = activeSink;
                     if (sOldProg != null) {
                         String pcName = ConfigManager.getDesktopName(app);
@@ -1457,7 +1465,18 @@ public class CommandCoordinator {
                     failedDr = dr;
                     exoFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
                     boolean hasStructuredBlocker = !dr.failureKind.isEmpty() || !dr.approvalId.isEmpty();
-                    if (hasStructuredBlocker || "prefer_exo".equals(routeMode) || forceEscalateMainBrain) {
+                    boolean canSoftFallbackToLocalAi = !apiKey.isEmpty()
+                            && !forceEscalateMainBrain
+                            && (dr.approvalId == null || dr.approvalId.isEmpty())
+                            && (dr.handoffPackage == null || dr.handoffPackage.isEmpty())
+                            && (!hasStructuredBlocker
+                                    || "desktop_unreachable".equalsIgnoreCase(dr.failureKind)
+                                    || "network_error".equalsIgnoreCase(dr.failureKind)
+                                    || "offline".equalsIgnoreCase(dr.failureKind)
+                                    || "timeout".equalsIgnoreCase(dr.failureKind));
+                    if (canSoftFallbackToLocalAi) {
+                        emitSystemNote(app, sessionId, "电脑当前未连上，已自动改用手机本机 AI 帮你处理。");
+                    } else if (hasStructuredBlocker || "prefer_exo".equals(routeMode) || forceEscalateMainBrain) {
                         if (apiKey.isEmpty() && !hasImage && !hasAudio
                                 && (dr.approvalId == null || dr.approvalId.isEmpty())) {
                             String offlineGuide = SelfExplainGuide.tryBuildOfflineGuideReply(text);
@@ -1481,9 +1500,8 @@ public class CommandCoordinator {
                         emitFailureCard(app, sessionId, meta);
                         OverlayHudManager.updateStatus(app, "电脑端未走完", humanReason);
                         return;
-                    }
-                    if (!apiKey.isEmpty()) {
-                        emitSystemNote(app, sessionId, "电脑端暂未响应，已回退本机模型继续执行。");
+                    } else if (!apiKey.isEmpty()) {
+                        emitSystemNote(app, sessionId, "电脑当前未连上，已自动改用手机本机 AI 帮你处理。");
                     }
                 }
             } else if (shouldRouteExo && !apiKey.isEmpty() && "prefer_exo".equals(routeMode)) {
@@ -1549,6 +1567,8 @@ public class CommandCoordinator {
             int turnBaseHistoryLen = -1;
             boolean emittedAssistantReply = false;
             try {
+                // 每轮新对话开始时重置过期敏感屏幕标志，防止旧标志黏滞误限后续普通对话
+                ShellMindAccessibilityService.resetLastScreenSensitiveOnNewTurn();
                 org.json.JSONObject primarySlot = ModelProfileManager.getSlot(app, "primary");
                 String baseUrl = primarySlot.optString("baseUrl",
                         ConfigManager.prefs(app).getString("base_url", "https://generativelanguage.googleapis.com/v1beta"));
@@ -1910,7 +1930,8 @@ public class CommandCoordinator {
                     HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                 }
                 agentLoopRunning.set(false);
-                PrivilegeSeedManager.forceDisableOwnAccessibility(app);
+                // 仅恢复关闭本轮由 ShellMind 脉冲开启的无障碍，绝不误杀用户在系统设置里手动开启的无障碍
+                PrivilegeSeedManager.disableOwnAccessibilityIfPulsedOnly(app);
                 if (!handedOffPendingToDesktop) {
                     UiSink s = activeSink;
                     if (s != null) s.onBusyStateChanged(false);
@@ -2264,17 +2285,29 @@ public class CommandCoordinator {
                 String role = args.optString("role", OemPrivilegeDiscovery.ROLE_AGENT_GUI);
                 String payload = args.optString("payload_text", "");
                 String out = OemPrivilegeDiscovery.invokeByRole(app, role, payload);
-                boolean okOem = out.startsWith("✅") || (out.startsWith("已") && !out.contains("失败"));
+                boolean okOem = StockAssistantScaffold.isOemInvokeSuccess(out);
                 emitToolAudit(app, sessionId, okOem, "OEM 特权调度 [" + role + "]", out);
                 return out;
             }
 
             if ("launch_app_freeform".equals(name)) {
-                String target = args.optString("package_or_component", "");
+                String rawTarget = args.optString("package_or_component", "").trim();
+                String resolvedTarget = rawTarget;
+                if (!rawTarget.isEmpty() && !rawTarget.contains("/")) {
+                    String resolvedPkg = BgVirtualDisplayManager.resolvePackageOrAppName(app, rawTarget);
+                    if (resolvedPkg != null && !resolvedPkg.trim().isEmpty()) {
+                        resolvedTarget = resolvedPkg.trim();
+                    }
+                }
                 String preset = args.optString("bounds_preset", "center");
-                String out = ParallelWindowRunner.launchFreeform(app, target, preset);
-                boolean okFf = out.startsWith("✅") || (out.startsWith("已") && !out.contains("失败"));
-                emitToolAudit(app, sessionId, okFf, "并行小窗 [" + target + "]", out);
+                String out = ParallelWindowRunner.launchFreeform(app, resolvedTarget, preset);
+                boolean okFf = out != null
+                        && (out.startsWith("✅")
+                        || ((out.startsWith("已") || out.startsWith("管家已"))
+                                && !out.contains("失败")
+                                && !out.contains("未找到")
+                                && !out.contains("未在本机找到")));
+                emitToolAudit(app, sessionId, okFf, "并行小窗 [" + rawTarget + "]", out);
                 return out;
             }
 
@@ -2363,10 +2396,20 @@ public class CommandCoordinator {
 
             if ("notif_quick_reply".equals(name)) {
                 String act = args.optString("action", "list");
-                String out = "reply".equalsIgnoreCase(act)
-                        ? ShellMindNotificationService.replyDirect(app, args.optString("target"), args.optString("message"))
-                        : ShellMindNotificationService.getRecentNotificationsJson().toString(2);
-                emitToolAudit(app, sessionId, true, "通知快回 [" + act + "]", out);
+                boolean notifAllowed = ShellMindNotificationService.isNotificationAccessEnabled(app);
+                String out;
+                if (!notifAllowed) {
+                    out = ShellMindNotificationService.NOTIF_ACCESS_MISSING_HINT;
+                } else {
+                    out = "reply".equalsIgnoreCase(act)
+                            ? ShellMindNotificationService.replyDirect(app, args.optString("target"), args.optString("message"))
+                            : ShellMindNotificationService.getRecentNotificationsJson().toString(2);
+                }
+                boolean okNotif = notifAllowed
+                        && !out.contains("失败")
+                        && !out.contains("未找到")
+                        && !out.contains("没有可直接回复");
+                emitToolAudit(app, sessionId, okNotif, "通知快回 [" + act + "]", out);
                 return out;
             }
 
@@ -2910,38 +2953,74 @@ public class CommandCoordinator {
                 boolean readyNow = app != null && BgBrowserRelayController.isBgDisplayReady(app);
                 PrivilegeExecutor.Mode bestMode = PrivilegeExecutor.detectBestMode();
                 if (readyNow) {
-                    out.put("ok", true);
-                    out.put("ready", true);
-                    out.put("path", bestMode != null ? bestMode.name() : "READY");
-                    out.put("note", "后台副屏已处于就绪状态，可直接执行后台查软件任务。");
-                    return out;
-                }
-                // 尝试使用已有的合法高权限通道验证唤醒
-                if (bestMode == PrivilegeExecutor.Mode.SHIZUKU || bestMode == PrivilegeExecutor.Mode.ROOT) {
-                    String probeOut = PrivilegeExecutor.execute(bestMode, "echo sm_bg_ok");
-                    boolean alive = probeOut != null && probeOut.contains("sm_bg_ok");
-                    if (alive) {
+                    int did = PrivilegeExecutor.ensureBgDisplay(720, 1600, 320);
+                    String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
+                    if (did > 0) {
                         out.put("ok", true);
                         out.put("ready", true);
-                        out.put("path", bestMode.name());
-                        out.put("note", "已通过本机已授权的高权限通道确认后台副屏可用。");
+                        out.put("displayId", did);
+                        out.put("bgDiag", bgDiag);
+                        out.put("path", bestMode != null ? bestMode.name() : "SHIZUKU");
+                        out.put("note", "后台副屏已就绪（displayId=" + did + "），可直接执行后台查软件任务。");
                         return out;
                     }
+                    out.put("ok", false);
+                    out.put("ready", false);
+                    out.put("shizukuAlive", true);
+                    out.put("bgDiag", bgDiag);
+                    out.put("note", "高权限中枢已在线，但后台虚拟副屏创建失败：" + bgDiag);
+                    return out;
                 }
-                // 诚实回报缺失的前置权限与大白话引导（绝不写死固定端口或厂商步骤）
+                // 真正调用 SelfAdbReviver 尝试无线调试 / 本机 ADB 唤醒 sm_shz_hub（绝不在 Root 下仅靠 echo 谎报副屏就绪）
+                SelfAdbReviver.ReviveResult rev = SelfAdbReviver.autoEnsureShizukuHub(app, false);
+                if (rev != null && rev.hubAlive && PrivilegeExecutor.isShizukuGranted()) {
+                    PrivilegeExecutor.ensureUserServiceAsync();
+                    try { Thread.sleep(300L); } catch (InterruptedException ignored) {}
+                    int did = PrivilegeExecutor.ensureBgDisplay(720, 1600, 320);
+                    String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
+                    if (did > 0) {
+                        out.put("ok", true);
+                        out.put("ready", true);
+                        out.put("displayId", did);
+                        out.put("port", rev.port);
+                        out.put("bgDiag", bgDiag);
+                        out.put("detail", rev.detail);
+                        out.put("note", "已成功唤醒后台副屏（displayId=" + did + "），可直接执行后台查软件任务。");
+                        return out;
+                    }
+                    out.put("ok", false);
+                    out.put("ready", false);
+                    out.put("shizukuAlive", true);
+                    out.put("port", rev.port);
+                    out.put("detail", rev.detail);
+                    out.put("bgDiag", bgDiag);
+                    out.put("note", "高权限服务已唤醒，但创建后台虚拟副屏失败：" + bgDiag);
+                    return out;
+                }
+                // 诚实回报真实唤醒诊断与缺失前置
                 ConnectionStateEngine.Snapshot snap = ConnectionStateEngine.capture(app, false);
                 JSONArray missing = new JSONArray();
                 if (!snap.wifiConnected) missing.put("wifi_connection");
                 if (!snap.devOptionsEnabled) missing.put("developer_options");
                 if (!snap.notifPermGranted) missing.put("post_notifications");
-                missing.put("wireless_debugging_pair");
+                if (app == null || !ConfigManager.isWirelessAdbPaired(app)) {
+                    missing.put("wireless_debugging_pair");
+                }
+                String revDetail = (rev != null && rev.detail != null) ? rev.detail.trim() : "";
+                String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
                 out.put("ok", false);
                 out.put("ready", false);
+                out.put("portFound", rev != null && rev.portFound);
+                out.put("port", rev != null ? rev.port : -1);
+                out.put("detail", revDetail);
+                out.put("bgDiag", bgDiag);
                 out.put("privilegeMode", bestMode != null ? bestMode.name() : "NONE");
                 out.put("missingPermissions", missing);
                 out.put("blocker", snap.wirelessPairBlocker.name());
                 out.put("nextStep", snap.wirelessPairLaunchGate != null ? snap.wirelessPairLaunchGate.reason : "");
-                out.put("note", "当前尚未完成后台副屏所需授权，请先满足前置条件后在「设置 -> 进阶选项 -> 后台副屏与无线调试」按步骤配对。");
+                out.put("note", !revDetail.isEmpty()
+                        ? ("未能唤醒后台副屏：" + revDetail)
+                        : "当前尚未完成后台副屏唤醒，请在「后台副屏」卡片或向导中开启无线调试后重试一键连接唤醒或首次 6 位码配对。");
                 return out;
             }
 
@@ -3148,13 +3227,29 @@ public class CommandCoordinator {
 
     private static String extractBgFailureReason(JSONObject bgRes) {
         if (bgRes == null) {
+            if (PrivilegeExecutor.isShizukuGranted()) {
+                String liveDiag = PrivilegeExecutor.getBgDisplayDiag();
+                if (liveDiag != null && !liveDiag.trim().isEmpty()) {
+                    return "后台副屏创建失败：" + liveDiag.trim();
+                }
+            }
             return DEFAULT_BG_NOT_ACTIVATED_HINT;
         }
         boolean vdNotReady = bgRes.has("virtualDisplayReady") && !bgRes.optBoolean("virtualDisplayReady", true);
         String err = bgRes.optString("error", "").trim();
         String hint = bgRes.optString("hint", "").trim();
         String msg = bgRes.optString("message", "").trim();
+        String bgDiag = bgRes.optString("bgDiag", bgRes.optString("diag", "")).trim();
         boolean errIsMachineCode = !err.isEmpty() && err.matches("^[a-z0-9_\\-]+$");
+
+        // 若 Shizuku/sm_shz_hub 已在线，说明已激活成功，只是 VirtualDisplay 创建失败——绝不误导用户重新输 6 位码！
+        if (PrivilegeExecutor.isShizukuGranted()) {
+            String realDiag = !bgDiag.isEmpty() ? bgDiag : PrivilegeExecutor.getBgDisplayDiag();
+            if (realDiag != null && !realDiag.trim().isEmpty()
+                    && !"shizuku_not_granted".equals(realDiag.trim())) {
+                return "高权限服务已在线，但后台虚拟副屏创建失败：" + realDiag.trim();
+            }
+        }
 
         String chosen = "";
         if (!err.isEmpty() && !errIsMachineCode) {
@@ -3163,6 +3258,8 @@ public class CommandCoordinator {
             chosen = hint;
         } else if (!msg.isEmpty()) {
             chosen = msg;
+        } else if (!bgDiag.isEmpty()) {
+            chosen = bgDiag;
         } else if (!err.isEmpty()) {
             chosen = err;
         }

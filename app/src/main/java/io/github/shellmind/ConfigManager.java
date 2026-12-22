@@ -396,9 +396,9 @@ public class ConfigManager {
     }
 
     public static boolean isAutoStealthEnabled(Context ctx) {
-        if (ctx == null) return true;
+        if (ctx == null) return false;
         SharedPreferences sp = prefs(ctx);
-        return sp == null || sp.getBoolean("auto_stealth_guard_enabled", true);
+        return sp != null && sp.getBoolean("auto_stealth_guard_enabled", false);
     }
 
     public static void setAutoStealthEnabled(Context ctx, boolean enabled) {
@@ -406,6 +406,34 @@ public class ConfigManager {
         SharedPreferences sp = prefs(ctx);
         if (sp != null) {
             sp.edit().putBoolean("auto_stealth_guard_enabled", enabled).apply();
+        }
+    }
+
+    public static boolean isAutoStealthDisableWifiAdb(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences sp = prefs(ctx);
+        return sp != null && sp.getBoolean("auto_stealth_disable_wifi_adb", false);
+    }
+
+    public static void setAutoStealthDisableWifiAdb(Context ctx, boolean disable) {
+        if (ctx == null) return;
+        SharedPreferences sp = prefs(ctx);
+        if (sp != null) {
+            sp.edit().putBoolean("auto_stealth_disable_wifi_adb", disable).apply();
+        }
+    }
+
+    public static boolean isWirelessAdbPaired(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences sp = prefs(ctx);
+        return sp != null && sp.getBoolean("wireless_adb_paired", false);
+    }
+
+    public static void markWirelessAdbPaired(Context ctx, boolean paired) {
+        if (ctx == null) return;
+        SharedPreferences sp = prefs(ctx);
+        if (sp != null) {
+            sp.edit().putBoolean("wireless_adb_paired", paired).apply();
         }
     }
 
@@ -800,7 +828,7 @@ public class ConfigManager {
         }
         if (patch.has("api_protocol")) ed.putString("api_protocol", patch.optString("api_protocol", "AUTO").toUpperCase());
         if (patch.has("auto_stealth_guard_enabled")) {
-            ed.putBoolean("auto_stealth_guard_enabled", patch.optBoolean("auto_stealth_guard_enabled", true));
+            ed.putBoolean("auto_stealth_guard_enabled", patch.optBoolean("auto_stealth_guard_enabled", false));
         }
         if (patch.has("privacy_blacklist")) ed.putString("privacy_blacklist", patch.optString("privacy_blacklist"));
         if (patch.has("hub_url")) {

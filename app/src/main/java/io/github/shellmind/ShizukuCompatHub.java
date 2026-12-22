@@ -93,9 +93,16 @@ public class ShizukuCompatHub {
             }
         }
         return AUTO_GRANT_PERMISSIONS_CMD + "; "
+                + "for _p in $(pidof sm_shz_hub 2>/dev/null); do [ \"$_p\" != \"$$\" ] && kill \"$_p\" 2>/dev/null || true; done; "
+                + "killall sm_shz_hub 2>/dev/null || true; "
                 + "P=$(pm path io.github.shellmind | head -n 1 | cut -d: -f2); "
-                + "CLASSPATH=\"$P\" nohup app_process /system/bin --nice-name=sm_shz_hub "
-                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 &";
+                + "if command -v setsid >/dev/null 2>&1; then "
+                + "CLASSPATH=\"$P\" setsid app_process /system/bin --nice-name=sm_shz_hub "
+                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 & "
+                + "else "
+                + "(CLASSPATH=\"$P\" nohup app_process /system/bin --nice-name=sm_shz_hub "
+                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 &); "
+                + "fi";
     }
 
     public static void stopHubQuietly() {

@@ -716,12 +716,17 @@ public final class AutoStealthGuard {
             boolean hasPriv = PrivilegeSeedManager.hasWriteSecureSettings(app)
                     || PrivilegeExecutor.detectBestMode() == PrivilegeExecutor.Mode.SHIZUKU
                     || PrivilegeExecutor.detectBestMode() == PrivilegeExecutor.Mode.ROOT;
-            PrivilegeSeedManager.putGlobal(app, "adb_wifi_enabled", "0");
-            if (hasPriv && !PrivilegeSeedManager.isUsbPlugged(app)) {
-                PrivilegeSeedManager.putGlobal(app, "adb_enabled", "0");
+            // 仅当用户在 2 级自动隐身下明确勾选了同步断无线调试时才关 adb_wifi_enabled，避免默认静默杀死刚连上的后台副屏
+            if (ConfigManager.isAutoStealthDisableWifiAdb(app)) {
+                PrivilegeSeedManager.putGlobal(app, "adb_wifi_enabled", "0");
+                if (hasPriv && !PrivilegeSeedManager.isUsbPlugged(app)) {
+                    PrivilegeSeedManager.putGlobal(app, "adb_enabled", "0");
+                }
             }
             SelfDiagnostics.log("AUTO_STEALTH",
-                    "2级自动真隐身触发: pkg=" + pkg + " cat=" + decision.category + " reason=" + decision.reason);
+                    "2级自动真隐身触发: pkg=" + pkg + " cat=" + decision.category
+                            + " disableWifiAdb=" + ConfigManager.isAutoStealthDisableWifiAdb(app)
+                            + " reason=" + decision.reason);
         } catch (Throwable ignored) {}
     }
 

@@ -110,7 +110,7 @@ public class StockAssistantScaffold {
         boolean dispatched = false;
         String dispatchChannel = "";
         String oemRes = OemPrivilegeDiscovery.invokeByRole(ctx, OemPrivilegeDiscovery.ROLE_AGENT_GUI, atomic);
-        if (oemRes != null && (oemRes.startsWith("✅") || (oemRes.startsWith("已") && !oemRes.contains("失败")))) {
+        if (isOemInvokeSuccess(oemRes)) {
             dispatched = true;
             dispatchChannel = "oem_privilege_discovery";
         }
@@ -197,6 +197,15 @@ public class StockAssistantScaffold {
                 + "」，但未捕获到可读界面回显 [status=dispatched_no_reply_captured]（"
                 + (accessibilityActive ? "原厂助手可能采用自绘/私密画布或暂未输出文字" : "系统无障碍未激活")
                 + "）。\n" + noReplyJson.toString();
+    }
+
+    static boolean isOemInvokeSuccess(String out) {
+        if (out == null) return false;
+        String t = out.trim();
+        return t.startsWith("✅")
+                || ((t.startsWith("已") || t.startsWith("管家已"))
+                && !t.contains("失败")
+                && !t.contains("未找到"));
     }
 
     private static String resolveTargetAssistantPackage(Context ctx, JSONObject profile) {

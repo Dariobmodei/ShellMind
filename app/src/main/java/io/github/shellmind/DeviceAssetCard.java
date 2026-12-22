@@ -469,9 +469,9 @@ public class DeviceAssetCard {
 
         if (showSelf) {
             sb.append("### 0. ShellMind 当前系统权限状态与内部架构 (Self-Blueprint)\n");
-            sb.append("- **核心权限真相**：").append(liveSelf.optString("architectureNote")).append('\n');
+            sb.append("- **实时权限快照**：").append(liveSelf.optString("architectureNote")).append('\n');
             if (perms != null) {
-                sb.append("- **免电脑长期授权已开启 (实时真值)**：")
+                sb.append("- **系统权限实测真值**：")
                         .append("`WRITE_SECURE_SETTINGS=").append(perms.optBoolean("WRITE_SECURE_SETTINGS")).append("`, ")
                         .append("`WRITE_SETTINGS=").append(perms.optBoolean("WRITE_SETTINGS")).append("`, ")
                         .append("`DUMP=").append(perms.optBoolean("DUMP")).append("`, ")
@@ -479,7 +479,8 @@ public class DeviceAssetCard {
                         .append("`OVERLAY=").append(perms.optBoolean("SYSTEM_ALERT_WINDOW")).append("`, ")
                         .append("`RECORD_AUDIO=").append(perms.optBoolean("RECORD_AUDIO")).append("`, ")
                         .append("`NOTIF_LISTENER=").append(perms.optBoolean("BIND_NOTIFICATION_LISTENER")).append("`, ")
-                        .append("`ROLE_ASSISTANT=").append(perms.optBoolean("ROLE_ASSISTANT_ACTIVE")).append("`\n");
+                        .append("`ROLE_ASSISTANT=").append(perms.optBoolean("ROLE_ASSISTANT_ACTIVE")).append("`, ")
+                        .append("`SHIZUKU_HUB=").append(perms.optBoolean("STEALTH_SHIZUKU_HUB_ALIVE")).append("`\n");
             }
             if (rt != null) {
                 sb.append("- **当前自身运行态**：通道=`").append(rt.optString("privilegeChannel"))
@@ -635,7 +636,7 @@ public class DeviceAssetCard {
             String role = idx > 0 ? rest.substring(0, idx).trim() : rest.trim();
             String payload = idx > 0 ? rest.substring(idx + 1).trim() : "";
             String out = OemPrivilegeDiscovery.invokeByRole(ctx, role, payload);
-            return out != null && (out.startsWith("✅") || (out.startsWith("已") && !out.contains("失败")));
+            return StockAssistantScaffold.isOemInvokeSuccess(out);
         }
         if (spec.startsWith("shell:") || spec.startsWith("am ") || spec.startsWith("settings ") || spec.startsWith("cmd ")) {
             String cmd = spec.startsWith("shell:") ? spec.substring(6).trim() : spec;

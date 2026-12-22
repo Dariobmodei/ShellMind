@@ -30,10 +30,13 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.crypto.Cipher;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
@@ -118,6 +121,8 @@ public class SelfAdbReviver {
         } catch (Throwable ignored) {}
     }
 
+    private static final long HUB_ALIVE_POLL_MS = 5500L;
+
     public static ReviveResult autoEnsureShizukuHub(Context ctx, boolean interactiveKeyBind) {
         if (ShizukuCompatHub.isHubAlive()) {
             ensurePermissionsAutoGrantedViaHub(ctx);
@@ -125,25 +130,49 @@ public class SelfAdbReviver {
         }
         String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
         ReviveResult r5555 = executeLocalAdbShellInternal(
-                ctx, 5555, bootCmd, interactiveKeyBind ? 25000L : 3500L, interactiveKeyBind);
+                ctx, "127.0.0.1", 5555, bootCmd, interactiveKeyBind ? 25000L : 3500L, interactiveKeyBind);
         if (r5555.tlsHandshakeOk) {
-            boolean alive = r5555.hubAlive || pollHubAlive(1800L);
+            boolean alive = r5555.hubAlive || pollHubAlive(HUB_ALIVE_POLL_MS);
             if (alive) {
                 ensurePermissionsAutoGrantedViaHub(ctx);
                 return new ReviveResult(true, 5555, true, true,
                         "脱机本地 ADB (127.0.0.1:5555) 唤醒成功！内置高权限服务 (uid=2000) 已上线。");
             }
         }
-        ReviveResult tlsRes = reviveShizukuHubOverLocalTls(ctx);
-        if (tlsRes.tlsHandshakeOk && !tlsRes.hubAlive && pollHubAlive(1800L)) {
+        return reviveShizukuHubOverLocalTls(ctx);
+    }
+
+    /**
+     * 直连已知无线调试连接端口唤醒 sm_shz_hub，避免配对后丢弃已发现端口再次重扫 mDNS、盲连 5555 或重写 adb_wifi_enabled。
+     */
+    public static ReviveResult autoEnsureShizukuHubOnPort(Context ctx, int knownConnectPort, String knownHost) {
+        if (ShizukuCompatHub.isHubAlive()) {
             ensurePermissionsAutoGrantedViaHub(ctx);
-            return new ReviveResult(tlsRes.portFound, tlsRes.port, true, true,
-                    "脱机 TLSv1.3 本地无线 ADB 唤醒成功！内置高权限服务 (uid=2000) 已上线。");
+            return new ReviveResult(true, knownConnectPort, true, true, "内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
         }
-        if (tlsRes.hubAlive) {
-            ensurePermissionsAutoGrantedViaHub(ctx);
+        if (knownConnectPort <= 0) {
+            return reviveShizukuHubOverLocalTls(ctx);
         }
-        return tlsRes;
+        String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
+        SelfDiagnostics.log("ADB_REVIVE", "Direct connect known port=" + knownConnectPort
+                + " host=" + (knownHost != null ? knownHost : "127.0.0.1"));
+        ReviveResult res = executeLocalAdbShellOnHosts(ctx, knownHost, knownConnectPort, bootCmd, 4500L, false);
+        if (res.tlsHandshakeOk) {
+            boolean alive = res.hubAlive || pollHubAlive(HUB_ALIVE_POLL_MS);
+            if (alive) {
+                ensurePermissionsAutoGrantedViaHub(ctx);
+                return new ReviveResult(true, knownConnectPort, true, true,
+                        "脱机 TLSv1.3 本地无线 ADB 唤醒成功（端口 " + knownConnectPort + "），内置高权限服务 (uid=2000) 已上线。");
+            }
+            String logTail = readShzBootLogTail(ctx, knownHost, knownConnectPort);
+            String diagDetail = res.detail;
+            if (!logTail.isEmpty()) {
+                diagDetail = diagDetail + "；sm_shz.log 尾部：" + logTail;
+            }
+            SelfDiagnostics.log("ADB_REVIVE", "Hub not alive after " + HUB_ALIVE_POLL_MS + "ms; logTail=" + logTail);
+            return new ReviveResult(true, knownConnectPort, true, false, diagDetail);
+        }
+        return res;
     }
 
     private static boolean pollHubAlive(long maxWaitMs) {
@@ -162,41 +191,101 @@ public class SelfAdbReviver {
         return ShizukuCompatHub.isHubAlive();
     }
 
+    private static String readShzBootLogTail(Context ctx, String knownHost, int knownPort) {
+        try {
+            File f = new File("/data/local/tmp/sm_shz.log");
+            if (f.exists() && f.canRead() && f.length() > 0) {
+                byte[] raw = readAll(f);
+                String text = new String(raw, StandardCharsets.UTF_8).trim();
+                if (!text.isEmpty()) {
+                    return text.length() > 280 ? text.substring(text.length() - 280) : text;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (ctx != null && knownPort > 0) {
+            try {
+                ReviveResult tailRes = executeLocalAdbShellOnHosts(
+                        ctx, knownHost, knownPort, "tail -n 10 /data/local/tmp/sm_shz.log 2>/dev/null || true", 2000L, false);
+                if (tailRes != null && tailRes.detail != null) {
+                    int idx = tailRes.detail.indexOf("输出：");
+                    if (idx >= 0) {
+                        String tail = tailRes.detail.substring(idx + 3).trim();
+                        if (!tail.isEmpty()) {
+                            return tail.length() > 280 ? tail.substring(tail.length() - 280) : tail;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return "";
+    }
+
     public static ReviveResult reviveShizukuHubOverLocalTls(Context ctx) {
         if (ShizukuCompatHub.isHubAlive()) {
+            ensurePermissionsAutoGrantedViaHub(ctx);
             return new ReviveResult(true, 0, true, true, "内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
         }
-        int port = PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbPort(ctx, 4200);
-        if (port <= 0) {
+        PrivilegeSeedManager.WirelessEndpoint ep =
+                PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbEndpoint(ctx, 4500);
+        if (ep == null || ep.port <= 0) {
             SelfDiagnostics.log("ADB_REVIVE", "autoRevive port=-1 (no wifi or adb_wifi blocked)");
             return new ReviveResult(false, -1, false, false,
-                    "未探测到本机无线调试 TLS 端口（请确认已连接 Wi-Fi 或打开过系统无线调试开关）。");
+                    "未探测到本机无线调试 TLS 端口（请确认已连接 Wi-Fi 且系统无线调试开关处于开启状态）。");
         }
 
-        String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
-        SelfDiagnostics.log("ADB_REVIVE", "Discovered local _adb-tls-connect port=" + port);
-        return executeLocalShellOverTls(ctx, port, bootCmd);
+        SelfDiagnostics.log("ADB_REVIVE", "Discovered local _adb-tls-connect " + ep.host + ":" + ep.port);
+        return autoEnsureShizukuHubOnPort(ctx, ep.port, ep.host);
     }
 
     public static ReviveResult executeLocalShellOverTls(Context ctx, int port, String shellCommand) {
         return executeLocalAdbShell(ctx, port, shellCommand, 4500L);
     }
 
+    public static ReviveResult executeLocalShellOverTls(Context ctx, String knownHost, int port, String shellCommand) {
+        return executeLocalAdbShellOnHosts(ctx, knownHost, port, shellCommand, 4500L, false);
+    }
+
     public static ReviveResult executeLocalAdbShell(Context ctx, int port, String shellCommand, long authWaitMs) {
-        return executeLocalAdbShellInternal(ctx, port, shellCommand, authWaitMs, authWaitMs >= 5000L);
+        return executeLocalAdbShellOnHosts(ctx, null, port, shellCommand, authWaitMs, authWaitMs >= 5000L);
+    }
+
+    private static ReviveResult executeLocalAdbShellOnHosts(
+            Context ctx, String knownHost, int port, String shellCommand, long authWaitMs, boolean interactiveKeyBind) {
+        List<String> hosts = new ArrayList<>(2);
+        if (knownHost != null && !knownHost.trim().isEmpty() && !"127.0.0.1".equals(knownHost.trim())) {
+            hosts.add(knownHost.trim());
+        }
+        hosts.add("127.0.0.1");
+
+        ReviveResult lastRes = null;
+        for (int i = 0; i < hosts.size(); i++) {
+            String h = hosts.get(i);
+            ReviveResult r = executeLocalAdbShellInternal(ctx, h, port, shellCommand, authWaitMs, interactiveKeyBind);
+            if (r.tlsHandshakeOk || r.hubAlive) {
+                return r;
+            }
+            lastRes = r;
+            // 若已连通并走完协议判断（例如明确未授信密钥或未知帧），无需对另一路重复握手
+            if (r.detail != null && (r.detail.contains("尚未授信") || r.detail.contains("RSA 鉴权"))) {
+                return r;
+            }
+        }
+        return lastRes != null ? lastRes
+                : new ReviveResult(false, port, false, ShizukuCompatHub.isHubAlive(), "连接无线调试端口失败。");
     }
 
     private static ReviveResult executeLocalAdbShellInternal(
-            Context ctx, int port, String shellCommand, long authWaitMs, boolean interactiveKeyBind) {
+            Context ctx, String targetHost, int port, String shellCommand, long authWaitMs, boolean interactiveKeyBind) {
+        String host = (targetHost != null && !targetHost.trim().isEmpty()) ? targetHost.trim() : "127.0.0.1";
         Socket plain = null;
         SSLSocket sslSocket = null;
         try {
             KeyPair kp = loadOrCreateKeyPair(ctx);
             X509Certificate cert = buildSelfSignedX509(kp);
 
-            int connectTimeoutMs = (authWaitMs < 5000L) ? 400 : (int) Math.min(1200L, authWaitMs);
+            int connectTimeoutMs = Math.max(1500, (int) Math.min(3500L, authWaitMs));
             plain = new Socket();
-            plain.connect(new InetSocketAddress("127.0.0.1", port), connectTimeoutMs);
+            plain.connect(new InetSocketAddress(host, port), connectTimeoutMs);
             plain.setSoTimeout(5000);
 
             InputStream in = plain.getInputStream();
@@ -207,7 +296,7 @@ public class SelfAdbReviver {
             AdbPacket first = readPacket(in);
             if (first == null) {
                 return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                        "端口 `" + port + "` 已连通，但 adbd 无响应。");
+                        "端口 `" + host + ":" + port + "` 已连通，但 adbd 无响应。");
             }
 
             boolean usedTls = false;
@@ -216,7 +305,7 @@ public class SelfAdbReviver {
                 sendPacket(out, A_STLS, A_STLS_VERSION, 0, null);
                 SSLContext sslCtx = createTls13Context(kp.getPrivate(), cert);
                 SSLSocketFactory factory = sslCtx.getSocketFactory();
-                sslSocket = (SSLSocket) factory.createSocket(plain, "127.0.0.1", port, true);
+                sslSocket = (SSLSocket) factory.createSocket(plain, host, port, true);
                 sslSocket.setEnabledProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
                 sslSocket.setUseClientMode(true);
                 sslSocket.startHandshake();
@@ -232,14 +321,16 @@ public class SelfAdbReviver {
                     postTls = readPacket(in);
                 }
                 if (postTls == null || postTls.cmd != A_CNXN) {
+                    ConfigManager.markWirelessAdbPaired(ctx, false);
                     SelfDiagnostics.log("ADB_REVIVE", "TLS 1.3 handshake ok, peer closed on CNXN (unpaired key)");
-                    return new ReviveResult(true, port, true, ShizukuCompatHub.isHubAlive(),
-                            "端口 `" + port + "` TLSv1.3 握手成功，但本机 adbd 尚未授信 ShellMind 密钥（首次使用需在电脑 ADB 激活一次或无线调试配对授权）。");
+                    return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
+                            "端口 `" + host + ":" + port + "` TLSv1.3 握手成功，但本机 adbd 尚未授信 ShellMind 密钥（请重新用 6 位配对码完成一次无线调试配对）。");
                 }
+                ConfigManager.markWirelessAdbPaired(ctx, true);
             } else if (first.cmd == A_AUTH) {
                 if (first.arg0 != A_AUTH_TOKEN || first.payload.length == 0) {
                     return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                            "端口 `" + port + "` 返回未知 AUTH 挑战 (arg0=" + first.arg0 + ")。");
+                            "端口 `" + host + ":" + port + "` 返回未知 AUTH 挑战 (arg0=" + first.arg0 + ")。");
                 }
                 byte[] sig = signAdbAuthToken(kp.getPrivate(), first.payload);
                 sendPacket(out, A_AUTH, A_AUTH_SIGNATURE, 0, sig);
@@ -249,18 +340,18 @@ public class SelfAdbReviver {
                     sendPacket(out, A_AUTH, A_AUTH_RSAPUBLICKEY, 0, pubPayload);
                     int waitMs = interactiveKeyBind
                             ? (int) Math.max(5000L, authWaitMs)
-                            : (int) Math.max(1200L, Math.min(3500L, authWaitMs));
+                            : (int) Math.max(1500L, Math.min(3500L, authWaitMs));
                     plain.setSoTimeout(waitMs);
                     authResp = readPacket(in);
                     plain.setSoTimeout(5000);
                 }
                 if (authResp == null || authResp.cmd != A_CNXN) {
                     return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                            "端口 `" + port + "` 处于 RSA 鉴权模式，请在屏幕弹出调试授权提示时勾选「一律允许」并确认。");
+                            "端口 `" + host + ":" + port + "` 处于 RSA 鉴权模式，请在屏幕弹出调试授权提示时勾选「一律允许」并确认。");
                 }
             } else if (first.cmd != A_CNXN) {
                 return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                        "端口 `" + port + "` 返回未知 ADB 帧：0x" + Integer.toHexString(first.cmd));
+                        "端口 `" + host + ":" + port + "` 返回未知 ADB 帧：0x" + Integer.toHexString(first.cmd));
             }
 
             // 4. OPEN shell:<command> 并接收输出
@@ -289,15 +380,14 @@ public class SelfAdbReviver {
             Thread.sleep(350);
             boolean alive = ShizukuCompatHub.isHubAlive();
             String protoLabel = usedTls ? "TLSv1.3 本地无线 ADB" : "本地 RSA ADB";
-            SelfDiagnostics.log("ADB_REVIVE", protoLabel + " shell exec finished port=" + port + " hubAlive=" + alive);
+            SelfDiagnostics.log("ADB_REVIVE", protoLabel + " shell exec finished " + host + ":" + port + " hubAlive=" + alive);
             return new ReviveResult(true, port, true, alive,
                     (alive ? "脱机 " + protoLabel + " 唤醒成功！内置高权限服务 (uid=2000) 已上线。"
-                            : "" + protoLabel + " 命令已投递到端口 `" + port + "`，输出：" + output.toString().trim()));
+                            : protoLabel + " 命令已投递到端口 `" + host + ":" + port + "`，输出：" + output.toString().trim()));
         } catch (Throwable e) {
-            SelfDiagnostics.log("ADB_REVIVE", "ADB revive err port=" + port + " msg=" + e.getMessage());
+            SelfDiagnostics.log("ADB_REVIVE", "ADB revive err " + host + ":" + port + " msg=" + e.getMessage());
             return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                    "调试端口 `" + port + "` 握手未完成：" + e.getMessage()
-                            + "（首次脱机自复活需本机无线调试已信任设备密钥）");
+                    "调试端口 `" + host + ":" + port + "` 握手未完成：" + e.getMessage());
         } finally {
             try { if (sslSocket != null) sslSocket.close(); } catch (Throwable ignored) {}
             try { if (plain != null) plain.close(); } catch (Throwable ignored) {}
@@ -407,17 +497,23 @@ public class SelfAdbReviver {
         return createTls13Context(kp.getPrivate(), cert);
     }
 
-    private static SSLContext createTls13Context(PrivateKey privKey, X509Certificate cert) throws Exception {
+    static X509ExtendedKeyManager createClientKeyManager(PrivateKey privKey, X509Certificate cert) {
         final String alias = "shellmind_adb";
         final X509Certificate[] chain = new X509Certificate[]{cert};
-        KeyManager km = new X509ExtendedKeyManager() {
+        return new X509ExtendedKeyManager() {
             @Override public String[] getClientAliases(String keyType, java.security.Principal[] issuers) { return new String[]{alias}; }
             @Override public String chooseClientAlias(String[] keyType, java.security.Principal[] issuers, Socket socket) { return alias; }
+            @Override public String chooseEngineClientAlias(String[] keyType, java.security.Principal[] issuers, SSLEngine engine) { return alias; }
             @Override public String[] getServerAliases(String keyType, java.security.Principal[] issuers) { return null; }
             @Override public String chooseServerAlias(String keyType, java.security.Principal[] issuers, Socket socket) { return null; }
+            @Override public String chooseEngineServerAlias(String keyType, java.security.Principal[] issuers, SSLEngine engine) { return null; }
             @Override public X509Certificate[] getCertificateChain(String al) { return chain; }
             @Override public PrivateKey getPrivateKey(String al) { return privKey; }
         };
+    }
+
+    private static SSLContext createTls13Context(PrivateKey privKey, X509Certificate cert) throws Exception {
+        KeyManager km = createClientKeyManager(privKey, cert);
         TrustManager tm = new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] c, String a) {}
             @Override public void checkServerTrusted(X509Certificate[] c, String a) {}
@@ -469,9 +565,9 @@ public class SelfAdbReviver {
     }
 
     /**
-     * 纯 Java 构建极简 DER 编码自签名 X.509 v3 证书（无任何第三方库依赖）
+     * 纯 Java 构建极简 DER 编码自签名 X.509 v3 证书（RFC 5280 §4.1.2.5 UTCTime，无第三方库依赖）
      */
-    private static X509Certificate buildSelfSignedX509(KeyPair kp) throws Exception {
+    static X509Certificate buildSelfSignedX509(KeyPair kp) throws Exception {
         byte[] ver = derExplicit(0, derInteger(BigInteger.valueOf(2))); // v3 = 2
         byte[] serial = derInteger(BigInteger.valueOf(System.currentTimeMillis()));
         // sha256WithRSAEncryption OID: 1.2.840.113549.1.1.11
@@ -481,10 +577,10 @@ public class SelfAdbReviver {
         byte[] name = derSequence(derSet(derSequence(derConcat(
                 new byte[]{0x06, 0x03, 0x55, 0x04, 0x03},
                 derUtf8("ShellMind")))));
-        // Validity: 20240101000000Z .. 20450101000000Z
+        // Validity: UTCTime (0x17) 240101000000Z .. 450101000000Z (RFC 5280 §4.1.2.5: years <= 2049 MUST use UTCTime)
         byte[] validity = derSequence(derConcat(
-                derGenTime("20240101000000Z"),
-                derGenTime("20450101000000Z")));
+                derUtcTime("240101000000Z"),
+                derUtcTime("450101000000Z")));
         byte[] spki = kp.getPublic().getEncoded();
 
         byte[] tbs = derSequence(derConcat(ver, serial, algId, name, validity, name, spki));
@@ -504,7 +600,7 @@ public class SelfAdbReviver {
 
     private static byte[] derInteger(BigInteger v) { return derWrap(0x02, v.toByteArray()); }
     private static byte[] derUtf8(String s) { return derWrap(0x0c, s.getBytes(StandardCharsets.UTF_8)); }
-    private static byte[] derGenTime(String s) { return derWrap(0x18, s.getBytes(StandardCharsets.US_ASCII)); }
+    private static byte[] derUtcTime(String s) { return derWrap(0x17, s.getBytes(StandardCharsets.US_ASCII)); }
     private static byte[] derSequence(byte[] body) { return derWrap(0x30, body); }
     private static byte[] derSet(byte[] body) { return derWrap(0x31, body); }
     private static byte[] derExplicit(int tag, byte[] body) { return derWrap(0xa0 | tag, body); }

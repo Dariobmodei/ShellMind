@@ -655,6 +655,11 @@ public final class DynamicSurfaceAssembler {
 
         String low = clean.toLowerCase(Locale.ROOT);
 
+        // 0. 防误伤：用户在查询记忆/备忘里的具体内容（如「帮我显示记忆里上次的报销记录」「显示我记忆里上次写的会议要点」），直接放行给 AI
+        if (isContentQuerySentence(clean)) {
+            return LocalSurfaceIntent.none();
+        }
+
         // 1. 打开「功能面板」全景弹窗（同时兼容用户说「功能面板」与旧词「装配台」）
         if (clean.equals("功能面板") || clean.equals("装配台") || clean.equals("能力装配台") || clean.equals("模块装配台")
                 || clean.matches("^(?:请)?(?:帮我)?(?:打开|看看|看下|看一下|查看|进入|呼出|弹出|显示)(?:一下)?(?:我的)?(?:功能面板|能力面板|(?:能力|模块|磁吸)?装配台)$")) {
@@ -754,6 +759,26 @@ public final class DynamicSurfaceAssembler {
         }
 
         return LocalSurfaceIntent.none();
+    }
+
+    static boolean isContentQuerySentence(String clean) {
+        if (clean == null || clean.isEmpty()) return false;
+        boolean explicitUiDeckNoun = clean.contains("卡片") || clean.contains("面板")
+                || clean.contains("模块") || clean.contains("装配台");
+        boolean hasQueryContentCue = clean.contains("里") || clean.contains("中")
+                || clean.contains("关于") || clean.contains("上次")
+                || clean.contains("帮我查") || clean.contains("找一下")
+                || clean.contains("什么") || clean.contains("内容")
+                || clean.contains("记录") || clean.contains("要点")
+                || clean.contains("写过") || clean.contains("哪些") || clean.contains("哪条");
+        if (!hasQueryContentCue) return false;
+        if (explicitUiDeckNoun
+                && !clean.contains("里") && !clean.contains("上次")
+                && !clean.contains("关于") && !clean.contains("记录")
+                && !clean.contains("要点") && !clean.contains("内容")) {
+            return false;
+        }
+        return true;
     }
 
     private static List<String> detectMentionedModules(String clean, String low) {

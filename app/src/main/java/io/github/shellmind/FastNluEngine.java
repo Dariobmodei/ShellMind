@@ -737,9 +737,11 @@ public class FastNluEngine {
             } catch (Throwable ignored) {}
         }
 
-        // 0.15 离线自然语言按需显示功能卡片与「功能面板」直达（零网络、零密钥即刻触发）
+        // 0.15 离线自然语言按需显示功能卡片与「功能面板」直达（零网络、零密钥即刻触发；含内容查询词时防误伤放行给 AI）
         DynamicSurfaceAssembler.LocalSurfaceIntent surfaceIntent =
-                DynamicSurfaceAssembler.inferLocalSurfaceRequest(text);
+                DynamicSurfaceAssembler.isContentQuerySentence(text)
+                        ? DynamicSurfaceAssembler.LocalSurfaceIntent.none()
+                        : DynamicSurfaceAssembler.inferLocalSurfaceRequest(text);
         if (surfaceIntent.matched) {
             try {
                 if (surfaceIntent.openDeckDialog) {

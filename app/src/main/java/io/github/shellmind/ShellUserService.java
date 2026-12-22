@@ -26,6 +26,7 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -53,6 +54,7 @@ public class ShellUserService extends IShellService.Stub {
     private volatile byte[] latestJpegBytes;
     private volatile long lastEncodeMs = 0L;
     private volatile String bgDiag = "uninitialized";
+    private volatile String lastBgDisplayDiag = "uninitialized";
 
     public ShellUserService() {
     }
@@ -107,7 +109,8 @@ public class ShellUserService extends IShellService.Stub {
                 exemptHiddenApisQuietly();
                 Context sysCtx = resolvePrivilegedShellContext();
                 if (sysCtx == null) {
-                    bgDiag = "no_system_context" + (sContextInitDiag.isEmpty() ? "" : (": " + sContextInitDiag));
+                    bgDiag = "null_system_context" + (sContextInitDiag.isEmpty() ? "" : (": " + sContextInitDiag));
+                    lastBgDisplayDiag = bgDiag;
                     return -1;
                 }
 
@@ -161,6 +164,7 @@ public class ShellUserService extends IShellService.Stub {
                             bgPublicUnavailableOnRom = !isPub;
                             bgDiag = "ok tier=" + (t + 1) + " flags=" + flags + " id=" + bgDisplayId
                                     + " public=" + isPub + " dispFlags=" + dispFlags;
+                            lastBgDisplayDiag = bgDiag;
                             return bgDisplayId;
                         }
                         try { bgDisplay.release(); } catch (Throwable ignored) {}
@@ -170,10 +174,13 @@ public class ShellUserService extends IShellService.Stub {
                 bgDiag = "create_failed"
                         + (sContextInitDiag.isEmpty() ? "" : (" [ctx=" + sContextInitDiag + "]"))
                         + ": " + errs;
+                lastBgDisplayDiag = bgDiag;
                 releaseBgDisplay();
                 return -1;
             } catch (Throwable e) {
-                bgDiag = "exception: " + e.getMessage();
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                bgDiag = "exception(" + cause.getClass().getSimpleName() + "): " + cause.getMessage();
+                lastBgDisplayDiag = bgDiag;
                 releaseBgDisplay();
                 return -1;
             }
@@ -253,7 +260,7 @@ public class ShellUserService extends IShellService.Stub {
 
     @Override
     public String getBgDisplayDiag() {
-        return bgDiag;
+        return lastBgDisplayDiag != null && !lastBgDisplayDiag.isEmpty() ? lastBgDisplayDiag : bgDiag;
     }
 
     @Override
@@ -308,6 +315,18 @@ public class ShellUserService extends IShellService.Stub {
             }
             if (found == null) {
                 try {
+                    Object curThread = at.getMethod("currentActivityThread").invoke(null);
+                    if (curThread != null) {
+                        found = (Context) at.getMethod("getSystemContext").invoke(curThread);
+                    }
+                } catch (Throwable t) {
+                    Throwable cause = t.getCause() != null ? t.getCause() : t;
+                    diag.append("curAt:").append(cause.getClass().getSimpleName())
+                            .append(":").append(cause.getMessage()).append("; ");
+                }
+            }
+            if (found == null) {
+                try {
                     Object thread = at.getMethod("systemMain").invoke(null);
                     if (thread != null) {
                         found = (Context) at.getMethod("getSystemContext").invoke(thread);
@@ -355,42 +374,16 @@ public class ShellUserService extends IShellService.Stub {
         }
 
         Context base = sCachedBaseContext;
+        if (base == null) {
+            if (sContextInitDiag == null || sContextInitDiag.isEmpty()) {
+                sContextInitDiag = "null_system_context";
+            }
+            return null;
+        }
         final int uid = Os.getuid();
         final String shellPkg = uid == 2000
                 ? "com.android.shell"
-                : (base != null ? base.getPackageName() : (uid == 0 ? "android" : "io.github.shellmind"));
-
-        if (base == null) {
-            return new ContextWrapper(null) {
-                @Override
-                public String getPackageName() {
-                    return shellPkg;
-                }
-
-                @Override
-                public String getOpPackageName() {
-                    return shellPkg;
-                }
-
-                @Override
-                public AttributionSource getAttributionSource() {
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        return new AttributionSource.Builder(uid).setPackageName(shellPkg).build();
-                    }
-                    return null;
-                }
-
-                @Override
-                public Looper getMainLooper() {
-                    return Looper.getMainLooper();
-                }
-
-                @Override
-                public Object getSystemService(String name) {
-                    return null;
-                }
-            };
-        }
+                : (base.getPackageName() != null ? base.getPackageName() : (uid == 0 ? "android" : "io.github.shellmind"));
 
         return new ContextWrapper(base) {
             @Override
@@ -406,7 +399,14 @@ public class ShellUserService extends IShellService.Stub {
             @Override
             public AttributionSource getAttributionSource() {
                 if (Build.VERSION.SDK_INT >= 31) {
-                    return new AttributionSource.Builder(uid).setPackageName(shellPkg).build();
+                    AttributionSource.Builder b = new AttributionSource.Builder(uid).setPackageName(shellPkg);
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        try {
+                            Method setPid = AttributionSource.Builder.class.getMethod("setPid", int.class);
+                            setPid.invoke(b, android.os.Process.myPid());
+                        } catch (Throwable ignored) {}
+                    }
+                    return b.build();
                 }
                 return super.getAttributionSource();
             }
@@ -415,38 +415,54 @@ public class ShellUserService extends IShellService.Stub {
 
     private static VirtualDisplay tryCreateVirtualDisplayViaDmg(
             Context ctx, int w, int h, int dpi, Surface surface, int flags, Handler handler, StringBuilder errs) {
+        Class<?> dmgCls;
+        Object dmg;
+        Class<?> cfgCls;
+        Object cfg;
         try {
-            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object dmg = dmgCls.getMethod("getInstance").invoke(null);
-            Class<?> cfgCls = Class.forName("android.hardware.display.VirtualDisplayConfig");
+            dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            dmg = dmgCls.getMethod("getInstance").invoke(null);
+            cfgCls = Class.forName("android.hardware.display.VirtualDisplayConfig");
             Class<?> bldCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
             Constructor<?> ctor = bldCls.getConstructor(String.class, int.class, int.class, int.class);
             Object builder = ctor.newInstance("shellmind_bg", w, h, dpi);
             bldCls.getMethod("setFlags", int.class).invoke(builder, flags);
             bldCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
-            Object cfg = bldCls.getMethod("build").invoke(builder);
+            cfg = bldCls.getMethod("build").invoke(builder);
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            errs.append("[dmg-prep flags=").append(flags).append(": ")
+                    .append(cause.getClass().getSimpleName()).append(": ")
+                    .append(cause.getMessage()).append("] ");
+            return null;
+        }
 
-            for (Method m : dmgCls.getMethods()) {
-                if (!"createVirtualDisplay".equals(m.getName())) continue;
-                Class<?>[] pts = m.getParameterTypes();
-                boolean hasCfg = false;
-                for (Class<?> pt : pts) {
-                    if (pt.equals(cfgCls)) { hasCfg = true; break; }
-                }
-                if (!hasCfg || pts.length < 3 || !pts[0].equals(Context.class)) continue;
+        final Executor directExecutor = Runnable::run;
+        for (Method m : dmgCls.getMethods()) {
+            if (!"createVirtualDisplay".equals(m.getName())) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            boolean hasCfg = false;
+            for (Class<?> pt : pts) {
+                if (pt.equals(cfgCls)) { hasCfg = true; break; }
+            }
+            if (!hasCfg || pts.length < 3 || !pts[0].equals(Context.class)) continue;
+            try {
                 Object[] args = new Object[pts.length];
                 for (int i = 0; i < pts.length; i++) {
                     if (pts[i].equals(Context.class)) args[i] = ctx;
                     else if (pts[i].equals(cfgCls)) args[i] = cfg;
                     else if (pts[i].equals(Handler.class)) args[i] = handler;
+                    else if (pts[i].equals(Executor.class)) args[i] = directExecutor;
                     else args[i] = null;
                 }
                 Object vd = m.invoke(dmg, args);
                 if (vd instanceof VirtualDisplay) return (VirtualDisplay) vd;
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                errs.append("[dmg(").append(pts.length).append(") flags=").append(flags).append(": ")
+                        .append(cause.getClass().getSimpleName()).append(": ")
+                        .append(cause.getMessage()).append("] ");
             }
-        } catch (Throwable t) {
-            Throwable cause = t.getCause() != null ? t.getCause() : t;
-            errs.append("[dmg flags=").append(flags).append(": ").append(cause.getMessage()).append("] ");
         }
         return null;
     }
@@ -455,10 +471,16 @@ public class ShellUserService extends IShellService.Stub {
             Context ctx, int w, int h, int dpi, Surface surface, int flags, Handler handler, StringBuilder errs) {
         try {
             DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
-            if (dm == null) return null;
+            if (dm == null) {
+                errs.append("[dm flags=").append(flags).append(": DisplayManager=null] ");
+                return null;
+            }
             return dm.createVirtualDisplay("shellmind_bg", w, h, dpi, surface, flags, null, handler);
         } catch (Throwable t) {
-            errs.append("[dm flags=").append(flags).append(": ").append(t.getMessage()).append("] ");
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            errs.append("[dm flags=").append(flags).append(": ")
+                    .append(cause.getClass().getSimpleName()).append(": ")
+                    .append(cause.getMessage()).append("] ");
             return null;
         }
     }

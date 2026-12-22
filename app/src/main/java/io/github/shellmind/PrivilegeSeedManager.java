@@ -11,23 +11,29 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.provider.Settings;
 import android.view.InputDevice;
 
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 永久过户火种权限 (Privilege Grafting) + 脉冲幽灵无障碍 + 无线调试自复活 + 素机净空护盾：
@@ -44,6 +50,16 @@ public class PrivilegeSeedManager {
 
     public interface AccessibilityTask<T> {
         T run(ShellMindAccessibilityService svc) throws Exception;
+    }
+
+    public static final class WirelessEndpoint {
+        public final String host;
+        public final int port;
+
+        public WirelessEndpoint(String host, int port) {
+            this.host = (host != null && !host.trim().isEmpty()) ? host.trim() : "127.0.0.1";
+            this.port = port;
+        }
     }
 
     public static boolean hasWriteSecureSettings(Context ctx) {
@@ -157,6 +173,27 @@ public class PrivilegeSeedManager {
     }
 
     private static final Object A11Y_PULSE_LOCK = new Object();
+    private static final AtomicBoolean A11Y_PULSED_BY_SHELLMIND = new AtomicBoolean(false);
+
+    public static boolean wasAccessibilityPulsedByShellMind() {
+        return A11Y_PULSED_BY_SHELLMIND.get();
+    }
+
+    public static void setAccessibilityPulsedByShellMind(boolean pulsed) {
+        A11Y_PULSED_BY_SHELLMIND.set(pulsed);
+    }
+
+    /**
+     * 仅关闭本轮由 ShellMind 通过 WRITE_SECURE_SETTINGS 临时脉冲开启的无障碍；
+     * 若无障碍是用户自己在系统设置里手动开启的，绝不调用 disableSelf() 误杀。
+     */
+    public static boolean disableOwnAccessibilityIfPulsedOnly(Context ctx) {
+        if (!A11Y_PULSED_BY_SHELLMIND.compareAndSet(true, false)) {
+            return false;
+        }
+        forceDisableOwnAccessibility(ctx);
+        return true;
+    }
 
     public static boolean putGlobal(Context ctx, String key, String value) {
         if (!PrivilegeExecutor.isValidSettingKey(key)) return false;
@@ -216,21 +253,25 @@ public class PrivilegeSeedManager {
                 return task.run(already);
             }
             if (!hasWriteSecureSettings(ctx)) {
-                throw new IllegalStateException("尚未完成电脑授权 (WRITE_SECURE_SETTINGS)，无法临时开启无障碍");
+                throw new IllegalStateException("无障碍服务未开启（可在系统「无障碍」设置中手动开启 ShellMind，或激活无线调试授权后自动按需开关）");
             }
             ContentResolver cr = ctx.getContentResolver();
             String prevServices = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             String prevEnabled = Settings.Secure.getString(cr, Settings.Secure.ACCESSIBILITY_ENABLED);
+            boolean wasAlreadyInSetting = prevServices != null && prevServices.contains(A11Y_COMPONENT);
 
             String merged;
             if (prevServices == null || prevServices.trim().isEmpty() || "null".equalsIgnoreCase(prevServices.trim())) {
                 merged = A11Y_COMPONENT;
-            } else if (prevServices.contains(A11Y_COMPONENT)) {
+            } else if (wasAlreadyInSetting) {
                 merged = prevServices;
             } else {
                 merged = prevServices + ":" + A11Y_COMPONENT;
             }
 
+            if (!wasAlreadyInSetting) {
+                A11Y_PULSED_BY_SHELLMIND.set(true);
+            }
             try {
                 ShellMindAccessibilityService.prepareConnectLatch();
                 Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged);
@@ -242,7 +283,10 @@ public class PrivilegeSeedManager {
                 }
                 return task.run(svc);
             } finally {
-                restoreAccessibilityQuietly(cr, prevServices, prevEnabled);
+                if (!wasAlreadyInSetting) {
+                    restoreAccessibilityQuietly(cr, prevServices, prevEnabled);
+                    A11Y_PULSED_BY_SHELLMIND.set(false);
+                }
             }
         }
     }
@@ -433,46 +477,185 @@ public class PrivilegeSeedManager {
         return false;
     }
 
+    static WifiManager.MulticastLock acquireMulticastLockQuietly(Context ctx, String tag) {
+        if (ctx == null) return null;
+        try {
+            if (ctx.checkSelfPermission(Manifest.permission.CHANGE_WIFI_MULTICAST_STATE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return null;
+            }
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            WifiManager wm = (WifiManager) app.getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return null;
+            WifiManager.MulticastLock lock = wm.createMulticastLock(tag != null ? tag : "shellmind_mdns");
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            return lock;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static void releaseMulticastLockQuietly(WifiManager.MulticastLock lock) {
+        if (lock == null) return;
+        try {
+            if (lock.isHeld()) {
+                lock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static InetAddress selectBestHostAddress(List<InetAddress> addresses, InetAddress legacyHost) {
+        InetAddress localIpv4 = null;
+        InetAddress localAny = null;
+        InetAddress fallbackIpv4 = null;
+        InetAddress fallbackAny = null;
+        if (addresses != null) {
+            for (InetAddress addr : addresses) {
+                if (addr == null) continue;
+                boolean isLocal = isLocalHostAddress(addr);
+                boolean isV4 = addr instanceof Inet4Address;
+                if (isLocal) {
+                    if (isV4 && !addr.isLoopbackAddress() && localIpv4 == null) localIpv4 = addr;
+                    if (localAny == null) localAny = addr;
+                } else {
+                    if (isV4 && fallbackIpv4 == null) fallbackIpv4 = addr;
+                    if (fallbackAny == null) fallbackAny = addr;
+                }
+            }
+        }
+        if (localIpv4 != null) return localIpv4;
+        if (localAny != null) return localAny;
+        if (legacyHost != null && isLocalHostAddress(legacyHost)) return legacyHost;
+        if (fallbackIpv4 != null) return fallbackIpv4;
+        if (fallbackAny != null) return fallbackAny;
+        return legacyHost;
+    }
+
+    private static final class Api34NsdResolver {
+        private static final Executor DIRECT_EXECUTOR = Runnable::run;
+
+        static void resolveOnce(
+                NsdManager nsd,
+                NsdServiceInfo candidate,
+                long waitMs,
+                AtomicReference<WirelessEndpoint> matchedLocalRef,
+                AtomicReference<WirelessEndpoint> fallbackRef,
+                CountDownLatch foundLatch
+        ) {
+            if (Build.VERSION.SDK_INT < 34) return;
+            final CountDownLatch oneLatch = new CountDownLatch(1);
+            NsdManager.ServiceInfoCallback cb = new NsdManager.ServiceInfoCallback() {
+                @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
+                    oneLatch.countDown();
+                }
+
+                @Override public void onServiceUpdated(NsdServiceInfo si) {
+                    try {
+                        if (si != null && si.getPort() > 0) {
+                            List<InetAddress> addrs = si.getHostAddresses();
+                            InetAddress picked = selectBestHostAddress(addrs, si.getHost());
+                            String hostStr = picked != null ? picked.getHostAddress() : "127.0.0.1";
+                            WirelessEndpoint ep = new WirelessEndpoint(hostStr, si.getPort());
+                            boolean localMatch = false;
+                            if (addrs != null) {
+                                for (InetAddress a : addrs) {
+                                    if (isLocalHostAddress(a)) {
+                                        localMatch = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!localMatch && picked != null && isLocalHostAddress(picked)) {
+                                localMatch = true;
+                            }
+                            if (localMatch) {
+                                matchedLocalRef.compareAndSet(null, ep);
+                                foundLatch.countDown();
+                            } else {
+                                fallbackRef.compareAndSet(null, ep);
+                            }
+                        }
+                    } finally {
+                        oneLatch.countDown();
+                    }
+                }
+
+                @Override public void onServiceLost() {}
+                @Override public void onServiceInfoCallbackUnregistered() {}
+            };
+            try {
+                nsd.registerServiceInfoCallback(candidate, DIRECT_EXECUTOR, cb);
+                oneLatch.await(waitMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) {
+            } finally {
+                try { nsd.unregisterServiceInfoCallback(cb); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /**
-     * 无线调试自复活端口探测：自动拉起 adb_wifi_enabled=1 并通过 mDNS (_adb-tls-connect._tcp) 扫描本机端口
+     * 无线调试自复活端口探测：保留已开启的无线调试不重复刷新开关，
+     * 通过 MulticastLock + mDNS (_adb-tls-connect._tcp) 扫描本机地址与端口（API 34+ 适配 ServiceInfoCallback）。
      */
-    public static int autoReviveAndDiscoverWirelessAdbPort(Context ctx, long timeoutMs) {
-        putGlobal(ctx, "development_settings_enabled", "1");
-        putGlobal(ctx, "adb_wifi_enabled", "1");
+    public static WirelessEndpoint autoReviveAndDiscoverWirelessAdbEndpoint(Context ctx, long timeoutMs) {
+        if (ctx == null) return null;
+        boolean alreadyWifiAdbOn = "1".equals(readGlobalSettingQuietly(ctx, "adb_wifi_enabled"));
+        if (!alreadyWifiAdbOn) {
+            putGlobal(ctx, "development_settings_enabled", "1");
+            putGlobal(ctx, "adb_wifi_enabled", "1");
+        }
 
         final NsdManager nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
-        if (nsd == null) return -1;
+        if (nsd == null) return null;
 
-        final AtomicInteger foundPort = new AtomicInteger(-1);
+        final AtomicReference<WirelessEndpoint> matchedLocal = new AtomicReference<>(null);
+        final AtomicReference<WirelessEndpoint> fallbackCandidate = new AtomicReference<>(null);
         final CountDownLatch latch = new CountDownLatch(1);
         final BlockingQueue<NsdServiceInfo> resolveQueue = new LinkedBlockingQueue<>();
         final AtomicBoolean running = new AtomicBoolean(true);
 
+        WifiManager.MulticastLock multicastLock = acquireMulticastLockQuietly(ctx, "sm_adb_connect_mdns");
+
         Thread resolverThread = new Thread(() -> {
-            while (running.get() && foundPort.get() <= 0) {
+            while (running.get() && matchedLocal.get() == null) {
                 try {
                     NsdServiceInfo candidate = resolveQueue.poll(300, TimeUnit.MILLISECONDS);
                     if (candidate == null) continue;
-                    final CountDownLatch oneLatch = new CountDownLatch(1);
-                    nsd.resolveService(candidate, new NsdManager.ResolveListener() {
-                        @Override
-                        public void onResolveFailed(NsdServiceInfo si, int err) {
-                            oneLatch.countDown();
-                        }
-
-                        @Override
-                        public void onServiceResolved(NsdServiceInfo si) {
-                            try {
-                                if (si != null && si.getPort() > 0 && isLocalHostAddress(si.getHost())) {
-                                    foundPort.compareAndSet(-1, si.getPort());
-                                    latch.countDown();
-                                }
-                            } finally {
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        Api34NsdResolver.resolveOnce(
+                                nsd, candidate, 1600L, matchedLocal, fallbackCandidate, latch);
+                    } else {
+                        final CountDownLatch oneLatch = new CountDownLatch(1);
+                        nsd.resolveService(candidate, new NsdManager.ResolveListener() {
+                            @Override
+                            public void onResolveFailed(NsdServiceInfo si, int err) {
                                 oneLatch.countDown();
                             }
-                        }
-                    });
-                    oneLatch.await(1500, TimeUnit.MILLISECONDS);
+
+                            @Override
+                            public void onServiceResolved(NsdServiceInfo si) {
+                                try {
+                                    if (si != null && si.getPort() > 0) {
+                                        InetAddress host = si.getHost();
+                                        String hostStr = host != null ? host.getHostAddress() : "127.0.0.1";
+                                        WirelessEndpoint ep = new WirelessEndpoint(hostStr, si.getPort());
+                                        if (isLocalHostAddress(host)) {
+                                            matchedLocal.compareAndSet(null, ep);
+                                            latch.countDown();
+                                        } else {
+                                            fallbackCandidate.compareAndSet(null, ep);
+                                        }
+                                    }
+                                } finally {
+                                    oneLatch.countDown();
+                                }
+                            }
+                        });
+                        oneLatch.await(1500, TimeUnit.MILLISECONDS);
+                    }
                 } catch (InterruptedException ie) {
                     break;
                 } catch (Throwable ignored) {}
@@ -488,7 +671,7 @@ public class PrivilegeSeedManager {
             @Override public void onDiscoveryStopped(String serviceType) {}
             @Override
             public void onServiceFound(NsdServiceInfo serviceInfo) {
-                if (serviceInfo != null && running.get() && foundPort.get() <= 0) {
+                if (serviceInfo != null && running.get() && matchedLocal.get() == null) {
                     resolveQueue.offer(serviceInfo);
                 }
             }
@@ -503,9 +686,19 @@ public class PrivilegeSeedManager {
             running.set(false);
             resolverThread.interrupt();
             try { nsd.stopServiceDiscovery(listener); } catch (Throwable ignored) {}
+            releaseMulticastLockQuietly(multicastLock);
         }
         PrivilegeExecutor.ensureUserServiceAsync();
-        return foundPort.get();
+        WirelessEndpoint best = matchedLocal.get();
+        return best != null ? best : fallbackCandidate.get();
+    }
+
+    /**
+     * 无线调试自复活端口探测：返回发现的无线调试连接端口（未找到返回 -1）
+     */
+    public static int autoReviveAndDiscoverWirelessAdbPort(Context ctx, long timeoutMs) {
+        WirelessEndpoint ep = autoReviveAndDiscoverWirelessAdbEndpoint(ctx, timeoutMs);
+        return (ep != null && ep.port > 0) ? ep.port : -1;
     }
 
     /**

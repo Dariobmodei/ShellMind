@@ -183,6 +183,16 @@ public class ShellMindNotificationService extends NotificationListenerService {
         return false;
     }
 
+    public static final String NOTIF_ACCESS_MISSING_HINT =
+            "还没开启通知使用权，请去设置里给 ShellMind 打开通知读取权限";
+
+    public static String getRecentNotificationsOrPermissionHint(android.content.Context ctx) {
+        if (ctx != null && !isNotificationAccessEnabled(ctx)) {
+            return NOTIF_ACCESS_MISSING_HINT;
+        }
+        return getRecentNotificationsJson().toString();
+    }
+
     public static JSONArray getRecentNotificationsJson() {
         JSONArray arr = new JSONArray();
         synchronized (RECENT_NOTIFS) {
@@ -195,6 +205,9 @@ public class ShellMindNotificationService extends NotificationListenerService {
      * 免解锁后台直接通过 RemoteInput 回复通知（target 可传通知 key、发送人名称、包名或留空回复最新一条）
      */
     public static String replyDirect(android.content.Context ctx, String target, String message) {
+        if (ctx != null && !isNotificationAccessEnabled(ctx)) {
+            return NOTIF_ACCESS_MISSING_HINT;
+        }
         if (message == null || message.trim().isEmpty()) {
             return "回复内容不能为空";
         }

@@ -50,9 +50,15 @@ public class SelfDiagnostics {
             } catch (Throwable ignored) {}
             self.put("version", dynamicVer);
             self.put("modelProfile", ModelProfileManager.buildPublicSummaryJson(ctx));
+            boolean hasSeed = PrivilegeSeedManager.hasWriteSecureSettings(ctx);
+            boolean hubAlive = ShizukuCompatHub.isHubAlive();
+            boolean a11yActive = ShellMindAccessibilityService.getActiveInstance() != null
+                    || PrivilegeSeedManager.isOwnAccessibilityEnabled(ctx);
             self.put("architectureNote",
-                    "原版 moe.shizuku.privileged.api 已主动卸载以规避游戏反作弊与银行黑名单检测；"
-                            + "本应用通过 ADB 一次性植入免电脑长期授权 (SEED)，脱离电脑与重启后依然永久有效，严禁再引导用户去安装或授权原版 Shizuku。");
+                    "当前实测权限状态：WRITE_SECURE_SETTINGS=" + hasSeed
+                            + "，内置高权限服务(Shizuku/Shell)=" + hubAlive
+                            + "，无障碍服务=" + a11yActive
+                            + "。不要假设未实际获得的权限已存在，应以 graftedPermissions 与 runtimeState 实时真值为准。");
 
             JSONObject perms = new JSONObject();
             perms.put("WRITE_SECURE_SETTINGS", PrivilegeSeedManager.hasWriteSecureSettings(ctx));

@@ -164,6 +164,27 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         return lastScreenSensitive;
     }
 
+    /**
+     * 每轮新对话开始时重置过期的敏感窗口标志，防止旧敏感态永久黏滞导致后续普通对话误受限。
+     */
+    public static void resetLastScreenSensitiveOnNewTurn() {
+        ShellMindAccessibilityService svc = instance;
+        if (svc == null) {
+            lastScreenSensitive = false;
+            return;
+        }
+        try {
+            String sensitiveReason = svc.scanSensitiveAcrossAllWindows();
+            lastScreenSensitive = (sensitiveReason != null);
+        } catch (Throwable ignored) {
+            lastScreenSensitive = false;
+        }
+    }
+
+    static void setLastScreenSensitiveForTest(boolean sensitive) {
+        lastScreenSensitive = sensitive;
+    }
+
     public static String getLatestAssistantSubtitle() {
         return latestAssistantSubtitle;
     }

@@ -519,11 +519,29 @@ public class AiRouterClient {
             String currentThemeJson,
             boolean sensitiveConfinement
     ) {
+        boolean bgReady = false;
+        boolean a11yOn = false;
+        boolean highPriv = false;
+        boolean notifOn = false;
+        boolean stealthOn = false;
+        try {
+            bgReady = ctx != null && BgBrowserRelayController.isBgDisplayReady(ctx);
+            a11yOn = ShellMindAccessibilityService.getActiveInstance() != null
+                    || (ctx != null && PrivilegeSeedManager.isOwnAccessibilityEnabled(ctx));
+            highPriv = PrivilegeExecutor.isShizukuGranted()
+                    || PrivilegeExecutor.hasSuBinary()
+                    || (ctx != null && PrivilegeSeedManager.hasWriteSecureSettings(ctx));
+            notifOn = ctx != null && ShellMindNotificationService.isNotificationAccessEnabled(ctx);
+            stealthOn = ctx != null && AutoStealthGuard.isLevel1ManualStealthActive(ctx);
+        } catch (Throwable ignored) {}
+
         StringBuilder sb = new StringBuilder();
         sb.append("你是 ShellMind（v").append(BuildConfig.VERSION_NAME).append("）手机 AI 助手。\n")
-                .append("## 核心工作准则（后台查软件不打断主屏 · 参数直传 · 诚实可靠）\n")
-                .append("0. 自身状态与自检：本应用自带免电脑长期授权 (`SEED`)，无需原版 Shizuku；排查自身运行故障时先调 `inspect_self_diagnostics`。引导机主配对本机无线调试开启后台副屏时，必须先提醒完成 3 关前置（连着任意 Wi-Fi、开启开发者选项、允许通知权限），看到系统 6 位配对码弹窗后绝不切回 ShellMind，直接在屏幕顶部自动弹出的通知横幅（或下拉通知栏第一条）点「输入配对码」填入 6 位数字完成。\n")
-                .append("1. 后台小屏幕优先，不抢当前屏幕：查价格、查房态、比价或读取分享链接与第三方 App 内容，优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台小屏幕里静默完成，不要前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App 给我看”时才切到前台。\n")
+                .append("## 核心工作准则（权限诚实 · 后台查软件不打断主屏 · 参数直传 · 诚实可靠）\n")
+                .append("0. 真实权限与防撞墙准则：一切以当前实测权限真值为准，排查自身故障时先调 `inspect_self_diagnostics`。\n")
+                .append("   - 当「后台副屏就绪: 否」时，不要盲目调用 `bg_app_session` 或 `bg_scroll_collect`；若「无障碍已开启: 是」则优先使用前台 `query_ui_tree` / `ui_action_batch` 完成读屏与操作；若两者均未开启，直接用一句话大白话说明缺哪个开关以及最省事的开启方式（或优先使用当前已具备的本地能力：打开 App、解析分享链接、记忆与临时备忘、系统设置、连电脑处理），绝不反复撞权限墙触发熔断。\n")
+                .append("   - 引导机主开启后台副屏时，提醒先满足 3 关前置（连着任意 Wi-Fi、开启开发者选项、允许通知权限）；若之前已配对过，先点向导里的「直接连接唤醒（免输 6 位码）」；首次配对看到系统 6 位配对码弹窗后不要切回 ShellMind，直接在屏幕顶部通知横幅点「输入配对码」填入 6 位数字完成。\n")
+                .append("1. 后台小屏幕优先，不抢当前屏幕：在「后台副屏就绪: 是」的前提下，查价格、查房态、比价或读取第三方 App 内容，优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台小屏幕里静默完成，不要前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App 给我看”或后台副屏未就绪时才按需切前台。\n")
                 .append("2. 一步搜与直传操作：在后台小屏幕里支持直接传 `app` 中文名；查词直接调 `bg_app_session(op=\"search\", app=..., query=...)`（自动跳过开屏弹窗并返回 `pageDigest` 摘要）；单步点选、输入或翻页直接传 `click_text` / `input_text` / `key_action`。\n")
                 .append("3. 付款红线与人工交接：遇到登录滑块、人脸、密码或最终付款确认按钮时，若页面阻塞或需本人付款，调用 `bg_app_session(op=\"handoff\")` 交由机主确认；价格与商品详情照常读取。\n")
                 .append("4. 原厂能力与第三方协同：翻译、识屏、原厂能力调 `invoke_oem_capability`；实时语音通话或协同调 `launch_companion_ai`；并行小窗调 `launch_app_freeform`。\n")
@@ -546,7 +564,12 @@ public class AiRouterClient {
         }
 
         // 动态尾段（放在冻结前缀之后）
-        sb.append("### 当前动态运行态\n")
+        sb.append("### 当前动态运行态（实测真值）\n")
+                .append("- **后台副屏就绪**：").append(bgReady ? "是" : "否").append("\n")
+                .append("- **无障碍已开启**：").append(a11yOn ? "是" : "否").append("\n")
+                .append("- **系统高权限(Shizuku/Shell)**：").append(highPriv ? "是" : "否").append("\n")
+                .append("- **通知使用权**：").append(notifOn ? "是" : "否").append("\n")
+                .append("- **当前处于隐身模式**：").append(stealthOn ? "是" : "否").append("\n")
                 .append("- **本地高权限通道**：").append(modeDesc).append("\n");
         sb.append(buildDeviceCapabilitiesBrief(ctx)).append("\n");
         if (ConfigManager.isPartEnabled(ctx, "dual-memory")) {
@@ -1005,7 +1028,7 @@ public class AiRouterClient {
                                     .put("haptic_enabled", prop("BOOLEAN", "是否开启触觉反馈"))
                                     .put("hud_alpha", prop("NUMBER", "悬浮窗透明度 0.45~1.0"))
                                     .put("thinking_policy", prop("STRING", "AUTO | LOW | HIGH | XHIGH"))
-                                    .put("exo_route_mode", prop("STRING", "桌面外骨骼路由模式：auto | local_first | desktop_first"))
+                                    .put("exo_route_mode", prop("STRING", "桌面外骨骼路由模式：auto | desktop_first | local_only"))
                                     .put("exo_tier", prop("STRING", "桌面外骨骼默认档位：auto | l1_web | errand_no_qa | l3_main"))
                                     .put("patch", new JSONObject().put("type", "OBJECT")
                                             .put("description", "可选配置补丁对象（如 profile、parts 等）")))));

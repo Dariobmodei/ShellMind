@@ -16,6 +16,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import rikka.shizuku.Shizuku;
 
@@ -41,9 +42,30 @@ public class PrivilegeExecutor {
 
     private static final String[] RISKY_TOKENS = {
             "rm -rf", "pm uninstall", "pm clear", "pm disable-user",
-            "dd ", "/dev/block", "init_boot", "vendor_boot", "vbmeta", "by-name/boot", "by-name/abl",
-            "fastboot", "reboot", "edl", "mkfs", "format", "recovery", "wipe", "setenforce 0"
+            "/dev/block", "init_boot", "vendor_boot", "vbmeta", "by-name/boot", "by-name/abl",
+            "fastboot", "mkfs", "setenforce 0"
     };
+
+    // 短词/易误伤词采用词边界与命令语境正则匹配，拦截真高危命令但不误伤普通只读查询（如 grep/stat/getprop/dumpsys）
+    private static final Pattern RISKY_WORD_BOUNDARY_CMD = Pattern.compile(
+            "(?i)(?:^|[;&|]\\s*|(?:su|sh|bash|toybox|busybox)\\s+(?:-c\\s+)?)(?:/[\\w/.-]+/)?"
+                    + "(?:"
+                    + "dd\\b"
+                    + "|reboot\\b"
+                    + "|wipe\\b"
+                    + "|mke2fs\\b"
+                    + "|format\\b"
+                    + "|sm\\s+format\\b"
+                    + "|recovery\\b"
+                    + "|edl\\b"
+                    + ")"
+    );
+
+    private static final Pattern RISKY_REBOOT_OR_PARTITION_TARGET = Pattern.compile(
+            "(?i)\\b(?:reboot|svc\\s+power\\s+reboot|setprop\\s+sys\\.powerctl)\\s+[^;&|]*(?:recovery|bootloader|edl|fastboot)\\b"
+                    + "|\\bdd\\s+[^;&|]*(?:of=|if=/dev/)"
+                    + "|\\b(?:sm|vdc|mkfs\\.[a-z0-9]+|newfs_msdos)\\s+[^;&|]*\\bformat\\b"
+    );
 
     private static volatile Context appContext;
     private static volatile String appPackageName = "io.github.shellmind";
@@ -100,13 +122,22 @@ public class PrivilegeExecutor {
         return val;
     }
 
-    public static boolean isHighRisk(String cmd) {
+    public static boolean isRiskyShellCommand(String cmd) {
         if (cmd == null) return false;
-        String lower = cmd.toLowerCase();
+        String trimmed = cmd.trim();
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
         for (String token : RISKY_TOKENS) {
             if (lower.contains(token)) return true;
         }
-        return false;
+        if (RISKY_WORD_BOUNDARY_CMD.matcher(trimmed).find()) {
+            return true;
+        }
+        return RISKY_REBOOT_OR_PARTITION_TARGET.matcher(trimmed).find();
+    }
+
+    public static boolean isHighRisk(String cmd) {
+        return isRiskyShellCommand(cmd);
     }
 
     public static boolean isShizukuInstalled(Context ctx) {

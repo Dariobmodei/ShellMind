@@ -59,6 +59,8 @@ public final class WirelessPairOverlayHud {
     private static String pairingStageText = "正在完成本机配对并唤醒后台副屏…";
     private static String successTitleText = "后台副屏已就绪";
     private static String successDetailText = "";
+    private static boolean successHubAlive = false;
+    private static View dotSuccessStatus;
 
     // View references
     private static View guideSection;
@@ -162,7 +164,8 @@ public final class WirelessPairOverlayHud {
         MAIN.post(() -> {
             if (!showing || rootCard == null) return;
             currentState = State.SUCCESS;
-            successTitleText = hubAlive ? "后台副屏已就绪" : "本机配对已完成";
+            successHubAlive = hubAlive;
+            successTitleText = hubAlive ? "后台副屏已就绪" : "配对已完成，后台唤醒未就绪";
             successDetailText = summary != null ? summary.trim() : "";
             renderCurrentState();
         });
@@ -460,6 +463,7 @@ public final class WirelessPairOverlayHud {
         successBox.setGravity(Gravity.CENTER_VERTICAL);
 
         View successDot = makeDotView(app, greenDot);
+        dotSuccessStatus = successDot;
         successBox.addView(successDot);
 
         LinearLayout successTextCol = new LinearLayout(app);
@@ -636,10 +640,11 @@ public final class WirelessPairOverlayHud {
             public void onSuccess(WirelessAdbPairer.PairResult pairResult, boolean hubAlive, int connectPort, String summary) {
                 if (!showing) return;
                 currentState = State.SUCCESS;
-                successTitleText = hubAlive ? "后台副屏已就绪" : "本机配对已完成";
+                successHubAlive = hubAlive;
+                successTitleText = hubAlive ? "后台副屏已就绪" : "配对已完成，后台唤醒未就绪";
                 successDetailText = hubAlive
                         ? "已完成本机授信并唤醒后台副屏，点右侧按钮回到助理。"
-                        : (summary != null && !summary.trim().isEmpty() ? summary.trim() : "已完成本机配对，点右侧按钮回到助理。");
+                        : (summary != null && !summary.trim().isEmpty() ? summary.trim() : "已完成本机配对，但未能连上无线调试端口，请回到助理重试一键连接唤醒。");
                 renderCurrentState();
             }
 
@@ -698,6 +703,15 @@ public final class WirelessPairOverlayHud {
         } else if (currentState == State.PAIRING) {
             tvPairingStatus.setText(pairingStageText);
         } else if (currentState == State.SUCCESS) {
+            int dotCol = successHubAlive
+                    ? ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_GREEN, 0xFF22A06B)
+                    : ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_AMBER, 0xFFD97706);
+            if (dotSuccessStatus != null) {
+                dotSuccessStatus.setBackground(makeCircleBg(dotCol));
+            }
+            tvSuccessTitle.setTextColor(successHubAlive
+                    ? ThemeManager.parseColorSafe(tm.greenTextHex(), dotCol)
+                    : ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_AMBER, 0xFFD97706));
             tvSuccessTitle.setText(successTitleText);
             if (successDetailText != null && !successDetailText.isEmpty()) {
                 tvSuccessDetail.setText(successDetailText);

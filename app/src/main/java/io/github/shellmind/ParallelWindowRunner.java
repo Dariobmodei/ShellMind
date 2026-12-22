@@ -24,6 +24,20 @@ public class ParallelWindowRunner {
             return "未指定要拉起的应用包名或组件名。";
         }
         String target = pkgOrComponent.trim();
+        if (!target.contains("/")) {
+            boolean directLaunchable = false;
+            if (target.contains(".") && ctx.getPackageManager() != null) {
+                try {
+                    directLaunchable = ctx.getPackageManager().getLaunchIntentForPackage(target) != null;
+                } catch (Throwable ignored) {}
+            }
+            if (!directLaunchable) {
+                String resolvedPkg = BgVirtualDisplayManager.resolvePackageOrAppName(ctx, target);
+                if (resolvedPkg != null && !resolvedPkg.trim().isEmpty()) {
+                    target = resolvedPkg.trim();
+                }
+            }
+        }
         Rect bounds = computePresetBounds(ctx, boundsPreset);
 
         Intent intent;

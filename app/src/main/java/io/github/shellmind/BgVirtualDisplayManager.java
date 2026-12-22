@@ -432,6 +432,33 @@ public class BgVirtualDisplayManager {
                 && isPackageInstalledOnDevice(pm, subHit.getValue())) {
             return subHit.getValue();
         }
+
+        String stdSysPkg = resolveStandardSystemIntentPackage(pm, trimmed);
+        if (!stdSysPkg.isEmpty() && isPackageInstalledOnDevice(pm, stdSysPkg)) {
+            return stdSysPkg;
+        }
+        return "";
+    }
+
+    /**
+     * 跨语言动态解析系统标准入口（零商业包名硬编码）：
+     * 当设备系统语言为非中文（如 en-US）时，用户/模型传入「设置」等通用系统名仍可通过标准 Android Intent 动态解析出本机真实包名。
+     */
+    static String resolveStandardSystemIntentPackage(PackageManager pm, String rawQuery) {
+        if (pm == null || rawQuery == null) return "";
+        String norm = normalizeAppLabel(rawQuery);
+        if (norm.isEmpty()) return "";
+        String action = null;
+        if ("设置".equals(norm) || "系统设置".equals(norm) || "手机设置".equals(norm) || "settings".equals(norm)) {
+            action = Settings.ACTION_SETTINGS;
+        }
+        if (action == null) return "";
+        try {
+            ResolveInfo ri = pm.resolveActivity(new Intent(action), PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                return ri.activityInfo.packageName.trim();
+            }
+        } catch (Throwable ignored) {}
         return "";
     }
 

@@ -277,18 +277,26 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
         PrivilegeExecutor.ensureUserServiceAsync();
-        runOnUiThread(this::updateModeButton);
+        runOnUiThread(this::onPrivilegeHubStateChangedUi);
     };
 
-    private final Shizuku.OnBinderDeadListener binderDeadListener = () -> runOnUiThread(this::updateModeButton);
+    private final Shizuku.OnBinderDeadListener binderDeadListener = () -> runOnUiThread(this::onPrivilegeHubStateChangedUi);
 
     private final Shizuku.OnRequestPermissionResultListener permResultListener = (requestCode, grantResult) -> {
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
             PrivilegeExecutor.ensureUserServiceAsync();
             currentMode = PrivilegeExecutor.Mode.SHIZUKU;
         }
-        runOnUiThread(this::updateModeButton);
+        runOnUiThread(this::onPrivilegeHubStateChangedUi);
     };
+
+    private void onPrivilegeHubStateChangedUi() {
+        if (isFinishing() || isDestroyed()) return;
+        updateTopConnectionPill();
+        renderAssembledDeck(Collections.emptySet());
+        refreshOrganDeckDialogIfShowing();
+        refreshWirelessPairWizardIfShowing();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -5365,15 +5373,150 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         }
     }
 
+    private boolean isWifiAdbEnabledNow() {
+        try {
+            return "1".equals(Settings.Global.getString(getContentResolver(), "adb_wifi_enabled"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /**
-     * 塞尔达式「3 关前置锁灰 + 分屏原地输码面板」后台副屏向导：
-     * 1. 由 ConnectionStateEngine.Snapshot 实时驱动 3 关前置状态（Wi-Fi / 开发者选项 / 通知权限），仅对当前缺失的 1 关高亮唯一解锁按钮；
-     * 2. 终点主按钮「前往无线调试并点出 6 位码」始终可见，3 关未齐前物理置灰不可点并标明「完成上面 3 关后自动点亮」；
-     * 3. 3 关全绿点亮后点击触发 WirelessAdbPairer.launchSplitScreenPairing(this, false)，并原地把弹窗切入「同屏 6 位配对码直输态」，
-     *    实时监听 NSD 端口发现，输满 6 位纯数字瞬间自动触发 pairWithCodeAsync 完成授信与副屏唤醒。
+     * 当后台副屏已就绪时，点击卡片直接展示「后台副屏运行中」状态卡（含「测试副屏」与「关闭副屏」），不再跳回 6 位码配对向导。
+     */
+    private void showBgDisplayRunningStatusDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        ThemeManager t = theme != null ? theme : ThemeManager.load(this);
+        int textPrimary = ThemeManager.parseColorSafe(t.textPrimary, Color.BLACK);
+        int textSub = ThemeManager.parseColorSafe(t.textSecondary, Color.GRAY);
+        int greenText = ThemeManager.parseColorSafe(t.greenTextHex(), Color.DKGRAY);
+        int redText = ThemeManager.parseColorSafe(t.redTextHex(), Color.RED);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(20), dp(16), dp(20), dp(10));
+        scroll.addView(container);
+
+        TextView tvHeader = new TextView(this);
+        tvHeader.setText("后台副屏运行中");
+        tvHeader.setTextColor(greenText);
+        tvHeader.setTextSize(16f);
+        tvHeader.setTypeface(null, Typeface.BOLD);
+        container.addView(tvHeader);
+
+        TextView tvDesc = new TextView(this);
+        tvDesc.setText("内置高权限服务 (uid=2000) 已在线。助手查软件时会在后台不可见小屏里静默完成，不打断你的主屏。");
+        tvDesc.setTextColor(textSub);
+        tvDesc.setTextSize(12.5f);
+        tvDesc.setLineSpacing(dp(2), 1.0f);
+        tvDesc.setPadding(0, dp(6), 0, dp(10));
+        container.addView(tvDesc);
+
+        LinearLayout infoCard = makeCard(t.surface, t.border, 12);
+        infoCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        final TextView tvDiag = new TextView(this);
+        int activeId = PrivilegeExecutor.getActiveBgDisplayId();
+        String initDiag = PrivilegeExecutor.getBgDisplayDiag();
+        tvDiag.setText("当前通道：" + PrivilegeSeedManager.describeInternalPrivilegeTag(this)
+                + "\n当前虚拟屏：" + (activeId > 0 ? ("displayId=" + activeId) : "按需惰性创建（点下方测试可立即创建验证）")
+                + (initDiag != null && !initDiag.isEmpty() ? ("\n诊断摘要：" + initDiag) : ""));
+        tvDiag.setTextColor(textPrimary);
+        tvDiag.setTextSize(12.2f);
+        tvDiag.setLineSpacing(dp(2), 1.0f);
+        infoCard.addView(tvDiag);
+        container.addView(infoCard);
+
+        final TextView tvTestFeedback = new TextView(this);
+        tvTestFeedback.setTextSize(12.2f);
+        tvTestFeedback.setLineSpacing(dp(2), 1.0f);
+        tvTestFeedback.setPadding(0, dp(10), 0, 0);
+        tvTestFeedback.setVisibility(View.GONE);
+        container.addView(tvTestFeedback);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        Button btnTest = makeActionBtn("测试副屏（立即创建并检查）", t.primaryBtnBg, t.primaryBtnFg);
+        applyBtnHeightSpec(btnTest, 42, 12, 8);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(12);
+        btnTest.setLayoutParams(tlp);
+        btnTest.setOnClickListener(v -> {
+            btnTest.setEnabled(false);
+            btnTest.setText("正在创建并检测后台副屏…");
+            tvTestFeedback.setText("正在请求系统创建离屏 VirtualDisplay…");
+            tvTestFeedback.setTextColor(textSub);
+            tvTestFeedback.setVisibility(View.VISIBLE);
+            new Thread(() -> {
+                int did = PrivilegeExecutor.ensureBgDisplay(720, 1600, 320);
+                String diag = PrivilegeExecutor.getBgDisplayDiag();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    btnTest.setEnabled(true);
+                    btnTest.setText("测试副屏（立即创建并检查）");
+                    if (did > 0) {
+                        tvTestFeedback.setText("后台副屏测试通过！已成功分配虚拟屏 displayId=" + did
+                                + (diag != null && !diag.isEmpty() ? ("（" + diag + "）") : ""));
+                        tvTestFeedback.setTextColor(greenText);
+                    } else {
+                        tvTestFeedback.setText("高权限服务在线，但后台虚拟副屏创建失败："
+                                + (diag != null && !diag.isEmpty() ? diag : "未知系统限制"));
+                        tvTestFeedback.setTextColor(redText);
+                    }
+                    tvDiag.setText("当前通道：" + PrivilegeSeedManager.describeInternalPrivilegeTag(MainActivity.this)
+                            + "\n当前虚拟屏：" + (did > 0 ? ("displayId=" + did) : "创建未成功")
+                            + (diag != null && !diag.isEmpty() ? ("\n诊断摘要：" + diag) : ""));
+                });
+            }, "sm-bg-test").start();
+        });
+        container.addView(btnTest);
+
+        Button btnStop = makeActionBtn("关闭副屏（释放虚拟屏与后台服务）", t.surface, t.redTextHex());
+        applyBtnHeightSpec(btnStop, 40, 12, 7);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(8);
+        btnStop.setLayoutParams(slp);
+        btnStop.setOnClickListener(v -> {
+            btnStop.setEnabled(false);
+            btnStop.setText("正在关闭后台副屏…");
+            new Thread(() -> {
+                PrivilegeExecutor.releaseBgDisplay();
+                ShizukuCompatHub.stopHubQuietly();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    onPrivilegeHubStateChangedUi();
+                    refreshDrawerData();
+                    toast("后台副屏已关闭");
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                });
+            }, "sm-bg-stop").start();
+        });
+        container.addView(btnStop);
+
+        AlertDialog dlg = createThemedDialogBuilder()
+                .setView(scroll)
+                .setNegativeButton("关闭窗口", null)
+                .create();
+        dlgRef[0] = dlg;
+        dlg.show();
+        styleRoundedDialog(dlg);
+    }
+
+    /**
+     * 后台副屏激活与一键连接向导（打破 6 位码无限循环）：
+     * 1. 若后台副屏已就绪，直接展示「后台副屏运行中」状态卡（含测试副屏与关闭副屏），绝不跳回配对向导；
+     * 2. 若已配对过或系统已开无线调试，进入时先自动尝试直接一键连接唤醒，并常驻「已开启无线调试？直接连接唤醒（免输 6 位码）」按钮；
+     * 3. 只有确实未配对或被系统清除配对记录时才引导 3 关前置 + 同屏 6 位配对码直输，配对后如实回报 hubAlive 状态。
      */
     public void showWirelessPairingStepWizard() {
         if (isFinishing() || isDestroyed()) return;
+        if (captureCurrentConnectionSnapshot().bgDisplayReady) {
+            showBgDisplayRunningStatusDialog();
+            return;
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             showThemedDialog(createThemedDialogBuilder()
                     .setTitle("当前系统版本不支持无线调试配对")
@@ -5393,6 +5536,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         final WirelessAdbPairer.EndpointListener[] activeEndpointListener = {null};
         final TextView[] livePortBannerRef = {null};
         final int[] latestDetectedPort = {0};
+        final AtomicBoolean autoDirectWakeStarted = new AtomicBoolean(false);
+        final AtomicBoolean directWakeRunning = new AtomicBoolean(false);
+        final String[] directWakeStatusText = {""};
+        final boolean[] directWakeSucceeded = {false};
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.TRANSPARENT);
@@ -5402,10 +5549,52 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         scroll.addView(container);
 
         final Runnable[] renderDirectInputRef = new Runnable[1];
+        final Runnable[] renderStepHolder = new Runnable[1];
+        final Runnable triggerDirectConnectWake = () -> {
+            if (!directWakeRunning.compareAndSet(false, true)) return;
+            directWakeStatusText[0] = "正在直连本机无线调试端口唤醒后台副屏（免输 6 位码）…";
+            directWakeSucceeded[0] = false;
+            if (renderStepHolder[0] != null) renderStepHolder[0].run();
+            new Thread(() -> {
+                SelfAdbReviver.ReviveResult r =
+                        SelfAdbReviver.autoEnsureShizukuHub(getApplicationContext(), false);
+                runOnUiThread(() -> {
+                    directWakeRunning.set(false);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (r != null && r.hubAlive) {
+                        directWakeSucceeded[0] = true;
+                        directWakeStatusText[0] = "后台副屏已直连唤醒并上线！";
+                        onPrivilegeHubStateChangedUi();
+                        refreshDrawerData();
+                        toast("后台副屏已激活");
+                        if (dlgRef[0] != null && dlgRef[0].isShowing()) {
+                            dlgRef[0].dismiss();
+                            showBgDisplayRunningStatusDialog();
+                        }
+                    } else {
+                        directWakeSucceeded[0] = false;
+                        String raw = (r != null && r.detail != null && !r.detail.trim().isEmpty())
+                                ? r.detail.trim()
+                                : "暂未连上无线调试端口，请确认已开启「无线调试」；若系统清除了信任记录，请用下方 6 位码重新配对一次。";
+                        directWakeStatusText[0] = raw;
+                        if (renderStepHolder[0] != null) renderStepHolder[0].run();
+                    }
+                });
+            }, "sm-direct-wake").start();
+        };
+
         final Runnable renderStep = new Runnable() {
             @Override
             public void run() {
                 if (isFinishing() || isDestroyed()) return;
+                ConnectionStateEngine.Snapshot liveSnap = captureCurrentConnectionSnapshot();
+                if (liveSnap.bgDisplayReady) {
+                    if (dlgRef[0] != null && dlgRef[0].isShowing()) {
+                        dlgRef[0].dismiss();
+                        showBgDisplayRunningStatusDialog();
+                    }
+                    return;
+                }
                 if (inDirectInputMode[0]) {
                     // 已进入同屏输码态时，切回仅刷新端口状态条，不冲掉用户输入
                     WirelessAdbPairer.DiscoveredEndpoint ep = WirelessAdbPairer.getDiscoveredEndpoint();
@@ -5424,13 +5613,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 int textSub = ThemeManager.parseColorSafe(t.textSecondary, Color.GRAY);
                 int textMuted = ThemeManager.parseColorSafe(t.textMuted, Color.GRAY);
                 int greenText = ThemeManager.parseColorSafe(t.greenTextHex(), Color.DKGRAY);
+                int amberText = ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_AMBER, 0xFFD97706);
 
-                ConnectionStateEngine.Snapshot snap = captureCurrentConnectionSnapshot();
+                ConnectionStateEngine.Snapshot snap = liveSnap;
                 boolean wifiOk = snap.wifiConnected;
                 boolean devOk = snap.devOptionsEnabled;
                 boolean notifOk = snap.notifPermGranted;
                 boolean allReady = snap.wirelessPairLaunchGate.isReady();
                 int readyCount = snap.wirelessPairReadyStepsCount();
+                boolean pairedBefore = ConfigManager.isWirelessAdbPaired(MainActivity.this);
+                boolean wifiAdbOn = isWifiAdbEnabledNow();
 
                 TextView tvHeader = new TextView(MainActivity.this);
                 tvHeader.setText("开启后台副屏向导");
@@ -5440,11 +5632,51 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 container.addView(tvHeader);
 
                 TextView tvSub = new TextView(MainActivity.this);
-                tvSub.setText("完成 3 关前置后自动点亮下方启动按钮，切回来会自动刷新进度（" + readyCount + " / 3）。");
+                tvSub.setText(pairedBefore
+                        ? "检测到本机之前已配对过：打开无线调试后可直接一键连接唤醒，无需反复输入 6 位码。"
+                        : "完成 3 关前置后自动点亮下方启动按钮，切回来会自动刷新进度（" + readyCount + " / 3）。");
                 tvSub.setTextColor(textSub);
                 tvSub.setTextSize(12.2f);
                 tvSub.setPadding(0, dp(4), 0, dp(10));
                 container.addView(tvSub);
+
+                // 常驻免输 6 位码直连唤醒区（已配对或已开无线调试时优先展示）
+                LinearLayout quickWakeCard = makeCard(t.bg, pairedBefore ? t.borderStrong : t.border, 14);
+                quickWakeCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+                LinearLayout.LayoutParams qwlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                qwlp.bottomMargin = dp(10);
+                quickWakeCard.setLayoutParams(qwlp);
+
+                Button btnDirectWake = makeActionBtn(
+                        directWakeRunning.get()
+                                ? "正在直接连接无线调试唤醒…"
+                                : "已开启无线调试？直接连接唤醒（免输 6 位码）",
+                        pairedBefore ? t.primaryBtnBg : t.surface,
+                        pairedBefore ? t.primaryBtnFg : t.textPrimary);
+                applyBtnHeightSpec(btnDirectWake, 42, 12, 8);
+                btnDirectWake.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                btnDirectWake.setEnabled(!directWakeRunning.get());
+                btnDirectWake.setAlpha(directWakeRunning.get() ? 0.6f : 1.0f);
+                btnDirectWake.setOnClickListener(v -> triggerDirectConnectWake.run());
+                quickWakeCard.addView(btnDirectWake);
+
+                if (directWakeStatusText[0] != null && !directWakeStatusText[0].isEmpty()) {
+                    TextView tvWakeMsg = new TextView(MainActivity.this);
+                    tvWakeMsg.setText(directWakeStatusText[0]);
+                    tvWakeMsg.setTextColor(directWakeSucceeded[0] ? greenText
+                            : (directWakeRunning.get() ? textSub : amberText));
+                    tvWakeMsg.setTextSize(11.8f);
+                    tvWakeMsg.setLineSpacing(dp(2), 1.0f);
+                    tvWakeMsg.setPadding(0, dp(7), 0, 0);
+                    quickWakeCard.addView(tvWakeMsg);
+                }
+                container.addView(quickWakeCard);
+
+                if ((pairedBefore || wifiAdbOn) && wifiOk && autoDirectWakeStarted.compareAndSet(false, true)) {
+                    container.post(triggerDirectConnectWake);
+                }
 
                 // 清爽 3 关前置状态清单
                 LinearLayout progressCard = makeCard(t.surface, t.border, 12);
@@ -5747,18 +5979,72 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                             ) {
                                 pairingInFlight.set(false);
                                 if (isFinishing() || isDestroyed()) return;
-                                tvPairFeedback.setText(summary);
-                                tvPairFeedback.setTextColor(greenText);
-                                tvPairFeedback.setVisibility(View.VISIBLE);
-                                btnConfirmPair.setText("配对完成 · 返回");
-                                btnConfirmPair.setEnabled(true);
-                                btnConfirmPair.setAlpha(1.0f);
-                                btnConfirmPair.setOnClickListener(v -> {
-                                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                                });
-                                updateTopConnectionPill();
-                                refreshDrawerData();
-                                toast("后台副屏配对完成");
+                                if (hubAlive) {
+                                    tvPairFeedback.setText("后台副屏已激活！" + (summary != null && !summary.isEmpty() ? "\n" + summary : ""));
+                                    tvPairFeedback.setTextColor(greenText);
+                                    tvPairFeedback.setVisibility(View.VISIBLE);
+                                    btnConfirmPair.setText("后台副屏已激活 · 完成");
+                                    btnConfirmPair.setEnabled(true);
+                                    btnConfirmPair.setAlpha(1.0f);
+                                    btnConfirmPair.setOnClickListener(v -> {
+                                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                    });
+                                    onPrivilegeHubStateChangedUi();
+                                    refreshDrawerData();
+                                    toast("后台副屏已激活");
+                                } else {
+                                    int amberCol = ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_AMBER, 0xFFD97706);
+                                    String honestReason = (summary != null && !summary.trim().isEmpty())
+                                            ? summary.trim()
+                                            : "配对已完成，但本机连接无线调试端口失败，请确认「无线调试」仍开着后点击下方按钮重试。";
+                                    tvPairFeedback.setText(honestReason);
+                                    tvPairFeedback.setTextColor(amberCol);
+                                    tvPairFeedback.setVisibility(View.VISIBLE);
+                                    btnConfirmPair.setText("重试一键连接唤醒");
+                                    btnConfirmPair.setEnabled(true);
+                                    btnConfirmPair.setAlpha(1.0f);
+                                    btnConfirmPair.setOnClickListener(v -> {
+                                        if (!pairingInFlight.compareAndSet(false, true)) return;
+                                        btnConfirmPair.setEnabled(false);
+                                        btnConfirmPair.setAlpha(0.55f);
+                                        btnConfirmPair.setText("正在重试一键连接唤醒…");
+                                        tvPairFeedback.setText("正在直连无线调试端口唤醒后台副屏…");
+                                        tvPairFeedback.setTextColor(textSub);
+                                        new Thread(() -> {
+                                            SelfAdbReviver.ReviveResult retryRes = connectPort > 0
+                                                    ? SelfAdbReviver.autoEnsureShizukuHubOnPort(getApplicationContext(), connectPort, null)
+                                                    : SelfAdbReviver.autoEnsureShizukuHub(getApplicationContext(), false);
+                                            runOnUiThread(() -> {
+                                                pairingInFlight.set(false);
+                                                if (isFinishing() || isDestroyed()) return;
+                                                if (retryRes != null && retryRes.hubAlive) {
+                                                    tvPairFeedback.setText("后台副屏已激活！" + (retryRes.detail != null ? "\n" + retryRes.detail : ""));
+                                                    tvPairFeedback.setTextColor(greenText);
+                                                    btnConfirmPair.setText("后台副屏已激活 · 完成");
+                                                    btnConfirmPair.setEnabled(true);
+                                                    btnConfirmPair.setAlpha(1.0f);
+                                                    btnConfirmPair.setOnClickListener(v2 -> {
+                                                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                                    });
+                                                    onPrivilegeHubStateChangedUi();
+                                                    refreshDrawerData();
+                                                    toast("后台副屏已激活");
+                                                } else {
+                                                    String failDetail = (retryRes != null && retryRes.detail != null && !retryRes.detail.trim().isEmpty())
+                                                            ? retryRes.detail.trim()
+                                                            : "仍未连上本机无线调试端口，请确认无线调试开关已打开后重试。";
+                                                    tvPairFeedback.setText("配对已完成，但本机连接无线调试端口失败：" + failDetail);
+                                                    tvPairFeedback.setTextColor(redText);
+                                                    btnConfirmPair.setText("重试一键连接唤醒");
+                                                    btnConfirmPair.setEnabled(true);
+                                                    btnConfirmPair.setAlpha(1.0f);
+                                                }
+                                            });
+                                        }, "sm-retry-wake").start();
+                                    });
+                                    onPrivilegeHubStateChangedUi();
+                                    refreshDrawerData();
+                                }
                             }
 
                             @Override
@@ -5827,6 +6113,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             container.addView(btnOptionalHud);
         };
 
+        renderStepHolder[0] = renderStep;
         renderStep.run();
         wirelessPairWizardRefreshAction = renderStep;
         AlertDialog dlg = createThemedDialogBuilder()
@@ -7277,8 +7564,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     private void updateModeButton() {
-        // ShellMind 4.0 取消主屏常驻「副屏待激活」按钮，仅安静更新连接状态
-        updateTopConnectionPill();
+        // 收到 Binder 或权限状态变更时同步刷新顶栏连接胶囊、主幕功能卡片与功能面板弹窗
+        onPrivilegeHubStateChangedUi();
     }
 
     private SharedPreferences prefs() {
@@ -10356,13 +10643,40 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         addCmdResultCard(approved, cmd, output, true);
     }
 
+    static boolean isSecurityBlockedAudit(String cmd, String output) {
+        String c = cmd != null ? cmd : "";
+        String o = output != null ? output : "";
+        String combined = c + "\n" + o;
+        String low = combined.toLowerCase(Locale.ROOT);
+        if (combined.contains("高危命令已被拦截")
+                || combined.contains("已拦截最终付款")
+                || combined.contains("最终付款")
+                || combined.contains("检测到敏感界面")
+                || combined.contains("隐私黑名单")
+                || combined.contains("签名拦截")
+                || combined.contains("支付密码")
+                || combined.contains("安全拦截")
+                || low.contains("payment_blocked")) {
+            return true;
+        }
+        if ((combined.contains("APK") || combined.contains("apk") || combined.contains("隐身"))
+                && combined.contains("拦截")) {
+            return true;
+        }
+        return false;
+    }
+
     private void addCmdResultCard(boolean approved, String cmd, String output, boolean scroll) {
         String cleanCmd = MonoIcons.stripColorEmoji(cmd != null ? cmd : "");
         LinearLayout card = makeCard(theme.surface, theme.border, 13);
         TextView header = new TextView(this);
-        header.setText((approved ? "已完成 · " : "已拦截 · ") + cleanCmd);
-        header.setTextColor(ThemeManager.parseColorSafe(
-                approved ? theme.greenTextHex() : theme.redTextHex(), Color.GRAY));
+        boolean securityBlocked = !approved && isSecurityBlockedAudit(cleanCmd, output);
+        String prefix = approved ? "已完成 · " : (securityBlocked ? "已拦截 · " : "未完成 · ");
+        String colorHex = approved
+                ? theme.greenTextHex()
+                : (securityBlocked ? theme.redTextHex() : ThemeManager.SEMANTIC_AMBER);
+        header.setText(prefix + cleanCmd);
+        header.setTextColor(ThemeManager.parseColorSafe(colorHex, Color.GRAY));
         header.setTextSize(12f);
         header.setTypeface(null, Typeface.BOLD);
 

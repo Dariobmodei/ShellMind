@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.ssl.SSLSockets;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,7 +47,9 @@ import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -235,11 +238,17 @@ public class WirelessAdbPairer {
         public final boolean hubAlive;
         public final int connectPort;
         public final String summary;
+        public final String detail;
 
         public WakeOutcome(boolean hubAlive, int connectPort, String summary) {
+            this(hubAlive, connectPort, summary, summary);
+        }
+
+        public WakeOutcome(boolean hubAlive, int connectPort, String summary, String detail) {
             this.hubAlive = hubAlive;
             this.connectPort = connectPort;
             this.summary = summary != null ? summary : "";
+            this.detail = detail != null ? detail : "";
         }
     }
 
@@ -256,6 +265,7 @@ public class WirelessAdbPairer {
             new CopyOnWriteArrayList<>();
     private static NsdManager activeNsdManager;
     private static NsdManager.DiscoveryListener activeDiscoveryListener;
+    private static WifiManager.MulticastLock activeMulticastLock;
     private static ExecutorService nsdResolveExecutor;
     private static volatile DiscoveredEndpoint discoveredEndpoint;
     private static volatile boolean discoveryActive = false;
@@ -694,6 +704,7 @@ public class WirelessAdbPairer {
             }
 
             PeerInfo peerInfo = parsePeerInfoPacket(decryptedPeerInfo);
+            ConfigManager.markWirelessAdbPaired(ctx, true);
             SelfDiagnostics.log("ADB_PAIR", "Pairing succeeded host=" + targetHost + " port=" + port
                     + " peerType=" + peerInfo.type + " guid=" + peerInfo.textValue);
             return new PairResult(true, targetHost, port,
@@ -1238,30 +1249,33 @@ public class WirelessAdbPairer {
     }
 
     static WakeOutcome wakeWirelessHubAfterPairing(Context app) {
-        int connectPort = PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbPort(app, 4200);
-        if (connectPort > 0) {
-            SelfAdbReviver.executeLocalShellOverTls(app, connectPort, ShizukuCompatHub.AUTO_GRANT_PERMISSIONS_CMD);
-        }
-        SelfAdbReviver.ReviveResult reviveRes = SelfAdbReviver.autoEnsureShizukuHub(app, false);
-        SelfAdbReviver.ensurePermissionsAutoGrantedViaHub(app);
+        PrivilegeSeedManager.WirelessEndpoint connectEp =
+                PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbEndpoint(app, 4500);
+        int connectPort = connectEp != null ? connectEp.port : -1;
+        String connectHost = connectEp != null ? connectEp.host : "127.0.0.1";
 
+        if (connectPort <= 0) {
+            String detail = "配对已完成，但未能自动探测到无线调试连接端口（请确认系统「无线调试」总开关仍保持开启）。";
+            postPairingStatusNotification(app, "无线调试配对完成 · 待连接端口", detail, false);
+            return new WakeOutcome(false, -1, detail, detail);
+        }
+
+        SelfAdbReviver.ReviveResult reviveRes =
+                SelfAdbReviver.autoEnsureShizukuHubOnPort(app, connectPort, connectHost);
         boolean hubAlive = reviveRes != null && reviveRes.hubAlive;
+        String rawDetail = (reviveRes != null && reviveRes.detail != null) ? reviveRes.detail.trim() : "";
+
         String summary;
         if (hubAlive) {
-            summary = "本机密钥已授信，后台副屏已就绪"
-                    + (connectPort > 0 ? "（端口 " + connectPort + "）" : "")
-                    + "，可以回到助理继续使用。";
+            SelfAdbReviver.ensurePermissionsAutoGrantedViaHub(app);
+            summary = "本机密钥已授信，后台副屏已就绪（端口 " + connectPort + "），可以回到助理继续使用。";
             postPairingStatusNotification(app, "无线调试配对与后台唤醒全部完成", summary, false);
         } else {
-            String extra = (reviveRes != null && reviveRes.detail != null && !reviveRes.detail.trim().isEmpty())
-                    ? reviveRes.detail.trim()
-                    : "可回到应用再点一次「唤醒后台副屏」。";
-            summary = "已完成本机配对授信"
-                    + (connectPort > 0 ? "（探测端口 " + connectPort + "）" : "")
-                    + "。" + extra;
-            postPairingStatusNotification(app, "无线调试配对完成", summary, false);
+            String reason = !rawDetail.isEmpty() ? rawDetail : "连接无线调试端口未能唤醒后台服务";
+            summary = "配对已完成，但本机连接无线调试端口 " + connectPort + " 失败：" + reason;
+            postPairingStatusNotification(app, "无线调试配对完成 · 后台唤醒未就绪", summary, false);
         }
-        return new WakeOutcome(hubAlive, connectPort, summary);
+        return new WakeOutcome(hubAlive, connectPort, summary, rawDetail.isEmpty() ? summary : rawDetail);
     }
 
     static String humanizePairingFailure(String rawDetail) {
@@ -1314,6 +1328,7 @@ public class WirelessAdbPairer {
             discoveredEndpoint = null;
             discoveryActive = true;
             activeNsdManager = nsd;
+            activeMulticastLock = PrivilegeSeedManager.acquireMulticastLockQuietly(app, "sm_adb_pair_mdns");
             nsdResolveExecutor = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "sm-pair-nsd");
                 t.setDaemon(true);
@@ -1369,7 +1384,91 @@ public class WirelessAdbPairer {
         }
     }
 
+    private static void handleResolvedPairingService(Context app, InetAddress host, int port, List<InetAddress> allHosts) {
+        if (port <= 0) return;
+        InetAddress chosen = PrivilegeSeedManager.selectBestHostAddress(allHosts, host);
+        if (chosen == null) return;
+        boolean localHit = isLocalHostAddress(chosen);
+        if (!localHit && allHosts != null) {
+            for (InetAddress a : allHosts) {
+                if (isLocalHostAddress(a)) {
+                    chosen = a;
+                    localHit = true;
+                    break;
+                }
+            }
+        }
+        if (localHit || discoveredEndpoint == null) {
+            DiscoveredEndpoint ep = new DiscoveredEndpoint(chosen, port);
+            boolean shouldForceHeadsUp;
+            synchronized (NSD_LOCK) {
+                shouldForceHeadsUp = shouldTriggerHeadsUpOnEndpointUpdate(discoveredEndpoint, ep);
+                discoveredEndpoint = ep;
+                NSD_LOCK.notifyAll();
+            }
+            SelfDiagnostics.log("ADB_PAIR", "Resolved _adb-tls-pairing._tcp: "
+                    + ep.host.getHostAddress() + ":" + ep.port
+                    + " headsUp=" + shouldForceHeadsUp);
+            postPairingInputNotification(app, null, shouldForceHeadsUp);
+            WirelessPairOverlayHud.onEndpointDiscovered(ep);
+            notifyEndpointListeners(ep);
+        }
+    }
+
+    private static final class Api34PairNsdHelper {
+        private static final Executor DIRECT_EXECUTOR = Runnable::run;
+
+        static void resolveOnce(Context app, NsdManager nsd, NsdServiceInfo candidate) {
+            if (Build.VERSION.SDK_INT < 34) return;
+            final Object doneLock = new Object();
+            final AtomicBoolean done = new AtomicBoolean(false);
+            NsdManager.ServiceInfoCallback cb = new NsdManager.ServiceInfoCallback() {
+                @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
+                    synchronized (doneLock) {
+                        done.set(true);
+                        doneLock.notifyAll();
+                    }
+                }
+
+                @Override public void onServiceUpdated(NsdServiceInfo si) {
+                    try {
+                        if (si != null && si.getPort() > 0) {
+                            handleResolvedPairingService(app, si.getHost(), si.getPort(), si.getHostAddresses());
+                        }
+                    } finally {
+                        synchronized (doneLock) {
+                            done.set(true);
+                            doneLock.notifyAll();
+                        }
+                    }
+                }
+
+                @Override public void onServiceLost() {}
+                @Override public void onServiceInfoCallbackUnregistered() {}
+            };
+            try {
+                nsd.registerServiceInfoCallback(candidate, DIRECT_EXECUTOR, cb);
+                synchronized (doneLock) {
+                    long deadline = System.currentTimeMillis() + 1800L;
+                    while (!done.get()) {
+                        long rem = deadline - System.currentTimeMillis();
+                        if (rem <= 0) break;
+                        doneLock.wait(rem);
+                    }
+                }
+            } catch (Throwable t) {
+                SelfDiagnostics.log("ADB_PAIR", "registerServiceInfoCallback err: " + t.getMessage());
+            } finally {
+                try { nsd.unregisterServiceInfoCallback(cb); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private static void resolveCandidateSynchronously(Context app, NsdManager nsd, NsdServiceInfo candidate) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            Api34PairNsdHelper.resolveOnce(app, nsd, candidate);
+            return;
+        }
         final Object doneLock = new Object();
         final AtomicBoolean done = new AtomicBoolean(false);
         try {
@@ -1386,21 +1485,7 @@ public class WirelessAdbPairer {
                 public void onServiceResolved(NsdServiceInfo si) {
                     try {
                         if (si != null && si.getPort() > 0 && si.getHost() != null) {
-                            if (isLocalHostAddress(si.getHost()) || discoveredEndpoint == null) {
-                                DiscoveredEndpoint ep = new DiscoveredEndpoint(si.getHost(), si.getPort());
-                                boolean shouldForceHeadsUp;
-                                synchronized (NSD_LOCK) {
-                                    shouldForceHeadsUp = shouldTriggerHeadsUpOnEndpointUpdate(discoveredEndpoint, ep);
-                                    discoveredEndpoint = ep;
-                                    NSD_LOCK.notifyAll();
-                                }
-                                SelfDiagnostics.log("ADB_PAIR", "Resolved _adb-tls-pairing._tcp: "
-                                        + ep.host.getHostAddress() + ":" + ep.port
-                                        + " headsUp=" + shouldForceHeadsUp);
-                                postPairingInputNotification(app, null, shouldForceHeadsUp);
-                                WirelessPairOverlayHud.onEndpointDiscovered(ep);
-                                notifyEndpointListeners(ep);
-                            }
+                            handleResolvedPairingService(app, si.getHost(), si.getPort(), null);
                         }
                     } finally {
                         synchronized (doneLock) {
@@ -1461,6 +1546,8 @@ public class WirelessAdbPairer {
         }
         activeDiscoveryListener = null;
         activeNsdManager = null;
+        PrivilegeSeedManager.releaseMulticastLockQuietly(activeMulticastLock);
+        activeMulticastLock = null;
         if (nsdResolveExecutor != null) {
             nsdResolveExecutor.shutdownNow();
             nsdResolveExecutor = null;
