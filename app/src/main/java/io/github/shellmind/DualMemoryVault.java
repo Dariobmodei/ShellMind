@@ -129,6 +129,30 @@ public class DualMemoryVault {
     private static final Deque<String> PENDING_PULSES = new ArrayDeque<>();
     private static final AtomicLong POCKET_SEQ = new AtomicLong(0L);
 
+    public interface VaultChangeListener {
+        void onVaultChanged(String scope);
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArraySet<VaultChangeListener> CHANGE_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArraySet<>();
+
+    public static void addChangeListener(VaultChangeListener listener) {
+        if (listener != null) CHANGE_LISTENERS.add(listener);
+    }
+
+    public static void removeChangeListener(VaultChangeListener listener) {
+        if (listener != null) CHANGE_LISTENERS.remove(listener);
+    }
+
+    private static void notifyVaultChanged(String scope) {
+        String cleanScope = (scope != null && !scope.trim().isEmpty()) ? scope.trim() : "all";
+        for (VaultChangeListener l : CHANGE_LISTENERS) {
+            try {
+                l.onVaultChanged(cleanScope);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static long nextPocketId(JSONArray existing) {
         long maxExisting = 0L;
         if (existing != null) {
@@ -197,6 +221,11 @@ public class DualMemoryVault {
             String note,
             int ttlHours
     ) {
+        String cleanTopic = topic != null ? topic.trim() : "";
+        String cleanNote = note != null ? note.trim() : "";
+        if (!cleanTopic.isEmpty() && cleanNote.equalsIgnoreCase(cleanTopic)) {
+            cleanNote = "";
+        }
         JSONArray all = loadPocketItems(ctx, false);
         // 去重：若已有相同 topic 且处于 active 状态则直接刷新备注与过期时间
         long now = System.currentTimeMillis();
@@ -204,11 +233,12 @@ public class DualMemoryVault {
         for (int i = 0; i < all.length(); i++) {
             JSONObject cur = all.optJSONObject(i);
             if (cur != null && "active".equals(cur.optString("status"))
-                    && topic.equalsIgnoreCase(cur.optString("topic"))) {
+                    && cleanTopic.equalsIgnoreCase(cur.optString("topic"))) {
                 try {
-                    cur.put("note", note);
+                    cur.put("note", cleanNote);
                     cur.put("ttlAt", ttlAt);
                     savePocketArrayQuietly(ctx, all);
+                    notifyVaultChanged("pocket");
                     return cur;
                 } catch (Exception ignored) {}
             }
@@ -218,8 +248,8 @@ public class DualMemoryVault {
         try {
             entry.put("id", nextPocketId(all));
             entry.put("lens", lens != null && !lens.isEmpty() ? lens : "errand");
-            entry.put("topic", topic);
-            entry.put("note", note != null ? note : "");
+            entry.put("topic", cleanTopic);
+            entry.put("note", cleanNote);
             entry.put("status", "active");
             entry.put("createdAt", now);
             entry.put("ttlAt", ttlAt);
@@ -231,6 +261,7 @@ public class DualMemoryVault {
             updated.put(all.opt(i));
         }
         savePocketArrayQuietly(ctx, updated);
+        notifyVaultChanged("pocket");
         return entry;
     }
 
@@ -251,7 +282,10 @@ public class DualMemoryVault {
                 } catch (Exception ignored) {}
             }
         }
-        if (hit) savePocketArrayQuietly(ctx, all);
+        if (hit) {
+            savePocketArrayQuietly(ctx, all);
+            notifyVaultChanged("pocket");
+        }
         return hit;
     }
 
@@ -274,6 +308,7 @@ public class DualMemoryVault {
                     if (newTopic != null) item.put("topic", newTopic.trim());
                     if (newNote != null) item.put("note", newNote.trim());
                     savePocketArrayQuietly(ctx, all);
+                    notifyVaultChanged("pocket");
                     return true;
                 } catch (Exception ignored) {
                     return false;
@@ -300,6 +335,7 @@ public class DualMemoryVault {
                     if (newTopic != null) item.put("topic", newTopic.trim());
                     if (newNote != null) item.put("note", newNote.trim());
                     savePocketArrayQuietly(ctx, all);
+                    notifyVaultChanged("pocket");
                     return true;
                 } catch (Exception ignored) {
                     return false;
@@ -307,6 +343,21 @@ public class DualMemoryVault {
             }
         }
         return false;
+    }
+
+    /**
+     * 规范拼接临时备忘/取件码展示文案，自动消除 topic 与 note 相同、前缀截断或包含关系造成的重复拼接。
+     */
+    public static String formatPocketDisplayLine(String rawTopic, String rawNote, String separator) {
+        String topic = rawTopic != null ? rawTopic.trim() : "";
+        String note = rawNote != null ? rawNote.trim() : "";
+        String sep = separator != null ? separator : " · ";
+        if (topic.isEmpty()) return note;
+        if (note.isEmpty()) return topic;
+        if (note.equalsIgnoreCase(topic)) return topic;
+        if (note.startsWith(topic) || note.contains(topic)) return note;
+        if (topic.startsWith(note) || topic.contains(note)) return topic;
+        return topic + sep + note;
     }
 
     public static synchronized String buildActivePocketPromptSummary(Context ctx, int maxItems) {
@@ -335,16 +386,7 @@ public class DualMemoryVault {
             JSONObject item = list.get(i);
             String topic = item.optString("topic", "").trim();
             String note = item.optString("note", "").trim();
-            sb.append("- ");
-            if (!topic.isEmpty() && !note.isEmpty() && !note.equals(topic)) {
-                if (note.startsWith(topic)) {
-                    sb.append(note);
-                } else {
-                    sb.append(topic).append("：").append(note);
-                }
-            } else {
-                sb.append(!note.isEmpty() ? note : topic);
-            }
+            sb.append("- ").append(formatPocketDisplayLine(topic, note, "："));
             if (i + 1 < count) sb.append('\n');
         }
         return sb.toString();
@@ -406,6 +448,7 @@ public class DualMemoryVault {
             indexIntoFts(ctx, "user_md", "preference", "机主长期偏好 USER.md", bounded);
         }
         resetFrozenSessionCache();
+        notifyVaultChanged("memory");
     }
 
     /**
@@ -523,6 +566,7 @@ public class DualMemoryVault {
                 writeUserMarkdown(ctx, merged + "\n");
             }
         }
+        notifyVaultChanged("memory");
         return "已归档至长期记忆库 (" + docId + ", FTS=" + ftsEngineLabel + ")";
     }
 
@@ -790,7 +834,49 @@ public class DualMemoryVault {
         if (ctx == null) return false;
         boolean changed = markMemoryCardStaleInDir(ensureMemDir(ctx), cardId, cardText, stale);
         resetFrozenSessionCache();
+        if (changed) notifyVaultChanged("memory");
         return changed;
+    }
+
+    /**
+     * 挑选当前展示给用户的「最近一条」有效记忆卡（优先匹配 journal.jsonl 最新记录，其次取 USER.md 末尾新条目）。
+     */
+    public static synchronized MemoryCard pickMostRecentActiveCard(Context ctx, List<MemoryCard> activeMem) {
+        if (activeMem == null || activeMem.isEmpty()) return null;
+        if (ctx != null) {
+            File jf = new File(ensureMemDir(ctx), JOURNAL_FILE);
+            if (jf.exists() && jf.length() > 2) {
+                try (FileInputStream fis = new FileInputStream(jf)) {
+                    byte[] buf = new byte[(int) Math.min(jf.length(), 262144)];
+                    int n = fis.read(buf);
+                    if (n > 0) {
+                        String[] lines = new String(buf, 0, n, StandardCharsets.UTF_8).split("\\r?\\n");
+                        for (int i = lines.length - 1; i >= 0; i--) {
+                            String l = lines[i] != null ? lines[i].trim() : "";
+                            if (l.isEmpty()) continue;
+                            try {
+                                JSONObject obj = new JSONObject(l);
+                                String body = obj.optString("body", "").trim();
+                                if (body.isEmpty()) continue;
+                                String targetKey = computeMemoryCardKey("", body);
+                                for (MemoryCard c : activeMem) {
+                                    if (c != null && !c.stale && targetKey.equals(computeMemoryCardKey("", c.text))) {
+                                        return c;
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        MemoryCard lastLocalPref = null;
+        for (MemoryCard c : activeMem) {
+            if (c != null && !c.stale && c.id != null && c.id.startsWith("local_pref_")) {
+                lastLocalPref = c;
+            }
+        }
+        return lastLocalPref != null ? lastLocalPref : activeMem.get(0);
     }
 
     static synchronized boolean markMemoryCardStaleInDir(
@@ -1064,6 +1150,7 @@ public class DualMemoryVault {
     public static synchronized void saveCachedRemoteMemoryCards(Context ctx, List<MemoryCard> cards) {
         if (ctx == null) return;
         saveCachedRemoteMemoryCardsToDir(ensureMemDir(ctx), cards);
+        notifyVaultChanged("memory");
     }
 
     static synchronized void saveCachedRemoteMemoryCardsToDir(File memDir, List<MemoryCard> cards) {

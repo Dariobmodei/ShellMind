@@ -21,6 +21,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -84,10 +85,70 @@ public class OverlayHudManager {
         return showingL1;
     }
 
+    private static void runOnMainSafe(Runnable action) {
+        if (action == null) return;
+        try {
+            Looper mainLooper = Looper.getMainLooper();
+            if (mainLooper != null && Looper.myLooper() == mainLooper) {
+                action.run();
+                return;
+            }
+            if (MAIN != null && mainLooper != null) {
+                MAIN.post(action);
+                return;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isTrueStealthBlockingHud(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            return AutoStealthGuard.isTrueStealthActive(ctx);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void dismissAllOnMainInternal(Context app) {
+        if (app != null) {
+            try { UniversalVoiceEngine.stopListening(app); } catch (Throwable ignored) {}
+        }
+        hideL0Internal();
+        hideL1Internal();
+        removeHaloInternal();
+        if (app != null) {
+            try { HudForegroundService.stopQuietly(app); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static int resolveHudAccentColor(ThemeManager theme) {
+        int fallback = Color.parseColor("#F59E0B");
+        if (theme == null || theme.accent == null) return fallback;
+        int c = ThemeManager.parseColorSafe(theme.accent, fallback);
+        int lum = Math.round(0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c));
+        // 亮色极简主题主色为深黑 (#111214)，在暗黑悬浮收音舱/悬浮球上会黑底黑字，自动切高对比暖琥珀色
+        return lum < 110 ? fallback : c;
+    }
+
+    private static String resolveHudListenBtnBgHex(ThemeManager theme) {
+        if (theme == null || theme.accent == null) return "#D97706";
+        int c = ThemeManager.parseColorSafe(theme.accent, Color.parseColor("#D97706"));
+        int lum = Math.round(0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c));
+        return lum < 110 ? "#D97706" : theme.accent;
+    }
+
     public static void resumeContinuousVoiceIfPodActive(Context ctx) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!showingL1 || keyboardModeActive || !ConfigManager.isContinuousVoiceMode(app) || manualVoiceStop) {
                 return;
             }
@@ -98,9 +159,18 @@ public class OverlayHudManager {
     }
 
     public static void showCapsule(Context ctx) {
-        if (ctx == null || !ConfigManager.isPartEnabled(ctx, "overlay-hud")) return;
+        if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        if (!ConfigManager.isPartEnabled(app, "overlay-hud")) return;
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!PrivilegeSeedManager.canDrawOverlays(app)) return;
             UniversalVoiceEngine.stopListening(app);
             HudForegroundService.demoteMicQuietly(app);
@@ -112,12 +182,20 @@ public class OverlayHudManager {
     }
 
     /**
-     * 当用户切回 ShellMind 主界面时，若底部语音/键盘悬浮舱处于展开态，自动缩回贴边微胶囊以免遮挡主输入框。
+     * 当用户显式请求收起展开的底部语音/键盘悬浮舱时，缩回贴边微胶囊（真隐身态下直接彻底隐藏）。
      */
     public static void collapseToCapsuleIfExpanded(Context ctx) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!showingL1) return;
             if (!ConfigManager.isPartEnabled(app, "overlay-hud") || !PrivilegeSeedManager.canDrawOverlays(app)) {
                 UniversalVoiceEngine.stopListening(app);
@@ -140,7 +218,15 @@ public class OverlayHudManager {
     public static void showInspector(Context ctx, boolean startListeningImmediately) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!PrivilegeSeedManager.canDrawOverlays(app)) return;
             HudForegroundService.ensureStarted(app, startListeningImmediately);
             hideL0Internal();
@@ -156,11 +242,23 @@ public class OverlayHudManager {
     public static void showInspectorKeyboardTest(Context ctx) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
         showInspector(app, false);
-        MAIN.postDelayed(() -> switchKeyboardMode(app, true), 140);
+        MAIN.postDelayed(() -> {
+            if (!isTrueStealthBlockingHud(app)) {
+                switchKeyboardMode(app, true);
+            }
+        }, 140);
     }
 
     public static void toggleHud(Context ctx) {
+        if (ctx != null && isTrueStealthBlockingHud(ctx.getApplicationContext())) {
+            dismissAll(ctx);
+            return;
+        }
         if (showingL0 || showingL1) {
             dismissAll(ctx);
         } else {
@@ -169,15 +267,8 @@ public class OverlayHudManager {
     }
 
     public static void dismissAll(Context ctx) {
-        MAIN.post(() -> {
-            if (ctx != null) UniversalVoiceEngine.stopListening(ctx.getApplicationContext());
-            hideL0Internal();
-            hideL1Internal();
-            removeHaloInternal();
-            if (ctx != null) {
-                HudForegroundService.stopQuietly(ctx.getApplicationContext());
-            }
-        });
+        final Context app = ctx != null ? ctx.getApplicationContext() : null;
+        runOnMainSafe(() -> dismissAllOnMainInternal(app));
     }
 
     public static void updateStatus(Context ctx, String badge, String detail) {
@@ -187,7 +278,17 @@ public class OverlayHudManager {
         }
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> refreshViews(app));
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
+            refreshViews(app);
+        });
     }
 
     private static void beginVoiceCaptureInPod(Context app) {
@@ -283,7 +384,14 @@ public class OverlayHudManager {
                     return;
                 }
                 consecutiveSilentErrors = 0;
-                updateStatus(app, "待命", errorMsg);
+                String cleanErr = errorMsg != null ? errorMsg.trim() : "";
+                if (cleanErr.contains("RECORD_AUDIO")
+                        || cleanErr.contains("麦克风录音权限")
+                        || cleanErr.contains("没开启麦克风权限")) {
+                    cleanErr = "还没开启麦克风权限，点下方「说话」即可授权";
+                    if (btnL1Listen != null) btnL1Listen.setText("说话");
+                }
+                updateStatus(app, "待命", cleanErr);
             }
         });
     }
@@ -291,6 +399,7 @@ public class OverlayHudManager {
     // ==================== L0: 38dp × 38dp 极简贴边半隐微悬浮球 ====================
 
     private static void ensureL0BallMounted(Context app) {
+        if (isTrueStealthBlockingHud(app)) return;
         ensureWindowManager(app);
         if (showingL0 && l0Ball != null) return;
 
@@ -300,7 +409,7 @@ public class OverlayHudManager {
         float yRatio = ConfigManager.prefs(app).getFloat("hud_y_ratio", 0.42f);
         int ballSize = dp(app, 38);
 
-        int accent = ThemeManager.parseColorSafe(theme.accent, Color.parseColor("#F59E0B"));
+        int accent = resolveHudAccentColor(theme);
         l0Ball = new FloatingBallView(app, accent);
 
         l0Params = new WindowManager.LayoutParams(
@@ -434,13 +543,15 @@ public class OverlayHudManager {
     // ==================== L1: 底部灵动语音收音舱 ====================
 
     private static void ensureL1PodMounted(Context app) {
+        if (isTrueStealthBlockingHud(app)) return;
         ensureWindowManager(app);
         if (showingL1 && l1Root != null) return;
 
         ThemeManager theme = ThemeManager.load(app);
         DisplayMetrics dm = app.getResources().getDisplayMetrics();
         int podWidth = Math.min(dp(app, 348), dm.widthPixels - dp(app, 20));
-        int accentInt = ThemeManager.parseColorSafe(theme.accent, Color.parseColor("#F59E0B"));
+        int accentInt = resolveHudAccentColor(theme);
+        String listenBgHex = resolveHudListenBtnBgHex(theme);
 
         l1Root = new LinearLayout(app);
         l1Root.setOrientation(LinearLayout.VERTICAL);
@@ -449,10 +560,16 @@ public class OverlayHudManager {
         l1Root.setPadding(padH, padV, padH, padV);
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#F20E121B"));
-        bg.setStroke(dp(app, 1), accentInt);
-        bg.setCornerRadius(dp(app, 22));
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(Color.parseColor("#FF0E121B"));
+        bg.setStroke(dp(app, 1), Color.parseColor("#334155"));
+        bg.setCornerRadius(dp(app, 20));
         l1Root.setBackground(bg);
+        l1Root.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        l1Root.setClipToOutline(true);
+        l1Root.setClipChildren(true);
+        l1Root.setClipToPadding(true);
+        l1Root.setElevation(0f);
 
         // 顶部灵动头栏：[9柱动态声波] + 状态标题 + [⌨ 键盘] + [↗台面] + [━] + [✕]
         LinearLayout header = new LinearLayout(app);
@@ -558,7 +675,7 @@ public class OverlayHudManager {
         btnCollapseOrClose.setOnClickListener(v -> showCapsule(app));
         btnCollapseOrClose.setOnLongClickListener(v -> {
             FeedbackController.pulseWarn(app);
-            android.widget.Toast.makeText(app, "已彻底关闭悬浮球（可在主界面顶部重新开启）", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(app, "已关闭悬浮球，可在 抽屉 → 设置 → 屏幕边缘轻滑唤起 重新开启", android.widget.Toast.LENGTH_SHORT).show();
             dismissAll(app);
             return true;
         });
@@ -684,7 +801,7 @@ public class OverlayHudManager {
             return false;
         });
 
-        Button btnSendText = makePillBtn(app, "发送", theme.accent, "#FFFFFF");
+        Button btnSendText = makePillBtn(app, "发送", listenBgHex, "#FFFFFF");
         btnSendText.setMinWidth(dp(app, 58));
         btnSendText.setMinimumWidth(dp(app, 58));
         btnSendText.setMinHeight(dp(app, 36));
@@ -706,7 +823,7 @@ public class OverlayHudManager {
         actionRow.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        btnL1Listen = makePillBtn(app, "说话", theme.accent, "#FFFFFF");
+        btnL1Listen = makePillBtn(app, "说话", listenBgHex, "#FFFFFF");
         btnL1Undo = makePillBtn(app, "撤回", "#1E2434", "#FBBF24");
         Button btnStop = makePillBtn(app, "急停", "#2B1820", "#F87171");
         Button btnShield = makePillBtn(app, "隐身", "#162A22", "#4ADE80");
@@ -728,6 +845,7 @@ public class OverlayHudManager {
                 try {
                     Intent trig = new Intent(app, VoiceTriggerActivity.class);
                     trig.setAction("io.github.shellmind.ACTION_VOICE_TRIGGER");
+                    trig.putExtra("request_mic_if_missing", true);
                     trig.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
                     app.startActivity(trig);
                 } catch (Throwable t) {
@@ -756,10 +874,14 @@ public class OverlayHudManager {
             switchKeyboardMode(app, false);
             if (AutoStealthGuard.isLevel1ManualStealthActive(app)) {
                 String msg = AutoStealthGuard.exitTrueStealth(app);
-                updateStatus(app, "退出防检测隐身模式", msg);
+                if (!AutoStealthGuard.isTrueStealthActive(app)) {
+                    updateStatus(app, "退出防检测隐身模式", msg);
+                }
+                android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show();
             } else {
                 String msg = AutoStealthGuard.enterTrueStealth(app);
-                updateStatus(app, "防检测隐身模式", msg);
+                dismissAll(app);
+                android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -775,7 +897,7 @@ public class OverlayHudManager {
                 PixelFormat.TRANSLUCENT
         );
         l1Params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        l1Params.y = dp(app, 24);
+        l1Params.y = dp(app, 32);
 
         header.setOnTouchListener(new View.OnTouchListener() {
             float downRawY;
@@ -860,7 +982,7 @@ public class OverlayHudManager {
                     imm.hideSoftInputFromWindow(etL1Input.getWindowToken(), 0);
                 }
                 if (boxKeyboardRow != null) boxKeyboardRow.setVisibility(View.GONE);
-                if (btnToggleKeyboard != null) btnToggleKeyboard.setText("⌨键盘");
+                if (btnToggleKeyboard != null) btnToggleKeyboard.setText("⌨ 键盘");
                 l1Params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
                 l1Params.flags |= (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
@@ -941,7 +1063,15 @@ public class OverlayHudManager {
     public static void renderExoApproval(Context ctx, JSONObject approvalObj) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (approvalObj == null) {
                 activeOverlayApprovalId = "";
                 if (boxExoApproval != null) {
@@ -1055,7 +1185,15 @@ public class OverlayHudManager {
     public static void renderExoQuestion(Context ctx, JSONObject questionObj) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!showingL1 && questionObj != null && PrivilegeSeedManager.canDrawOverlays(app)) {
                 HudForegroundService.ensureStarted(app, false);
                 hideL0Internal();
@@ -1119,7 +1257,15 @@ public class OverlayHudManager {
         if (ctx == null || targetRect == null || targetRect.width() <= 0 || targetRect.height() <= 0) return;
         if (!ConfigManager.isTargetHaloEnabled(ctx)) return;
         final Context app = ctx.getApplicationContext();
-        MAIN.post(() -> {
+        if (isTrueStealthBlockingHud(app)) {
+            dismissAll(app);
+            return;
+        }
+        runOnMainSafe(() -> {
+            if (isTrueStealthBlockingHud(app)) {
+                dismissAllOnMainInternal(app);
+                return;
+            }
             if (!PrivilegeSeedManager.canDrawOverlays(app)) return;
             ensureWindowManager(app);
             removeHaloInternal();
@@ -1214,6 +1360,10 @@ public class OverlayHudManager {
         gd.setColor(ThemeManager.parseColorSafe(bgHex, Color.parseColor("#1E2434")));
         gd.setCornerRadius(dp(ctx, 10));
         b.setBackground(gd);
+        b.setStateListAnimator(null);
+        b.setElevation(0f);
+        b.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        b.setClipToOutline(true);
         return b;
     }
 

@@ -56,6 +56,13 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             "支付密码", "输入密码", "交易密码", "银行卡密码", "安全键盘", "指纹验证", "面容验证"
     };
 
+    // Fuzzy OCR guard: still blocks payment/PIN prompts even if JPEG 4:2:0 drops 1–2 chars (e.g. "请输入支密码").
+    private static final java.util.regex.Pattern FUZZY_PIN_ENTRY_PATTERN =
+            java.util.regex.Pattern.compile("(?:请)?输入[^\\r\\n]{0,4}密码");
+    private static final java.util.regex.Pattern FUZZY_PAY_AND_PWD_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?:密码[\\s\\S]{0,40}(?:付款|支付|银行卡|交易|¥|￥)|(?:付款|支付|银行卡|交易)[\\s\\S]{0,40}密码)");
+
     // Action-level click red-line: blocks clicking confirm/pay buttons, never blocks reading/scrolling/back
     private static final String[] PAYMENT_CONFIRM_BUTTON_KEYWORDS = {
             "确认付款", "确认支付", "立即付款", "立即支付", "去支付", "免密支付", "开通免密", "立即开通并支付"
@@ -106,6 +113,10 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (combinedText.contains(kw)) {
                 return "payment_blocked";
             }
+        }
+        if (FUZZY_PIN_ENTRY_PATTERN.matcher(combinedText).find()
+                || FUZZY_PAY_AND_PWD_PATTERN.matcher(combinedText).find()) {
+            return "payment_blocked";
         }
         return "normal";
     }
@@ -498,14 +509,39 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         return new String[]{details[0], details[1]};
     }
 
+    static String classifyOwnWindowPasswordField(boolean visibleToUser, boolean isPassword) {
+        return (visibleToUser && isPassword) ? "检测到密码输入框 (isPassword=true)" : null;
+    }
+
+    private String scanSelfWindowForPassword(AccessibilityNodeInfo node, int[] budget) {
+        if (node == null || budget[0] <= 0) return null;
+        budget[0]--;
+        if (!node.isVisibleToUser()) return null;
+        String hit = classifyOwnWindowPasswordField(true, node.isPassword());
+        if (hit != null) {
+            return hit;
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            String childHit = scanSelfWindowForPassword(node.getChild(i), budget);
+            if (childHit != null) return childHit;
+        }
+        return null;
+    }
+
     private String[] evaluateDisplayGuardDetails(int targetDisplayId) {
         List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
         boolean[] hints = new boolean[]{false, false}; // [0]=hasLoginOrCaptcha, [1]=hasPaymentButton
         if (windows.isEmpty() && targetDisplayId <= 0) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root != null) {
+                try { root.refresh(); } catch (Throwable ignored) {}
                 String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
                 if ("io.github.shellmind".equals(pkg)) {
+                    String selfPwd = scanSelfWindowForPassword(root, new int[]{1800});
+                    if (selfPwd != null) {
+                        return new String[]{"payment_blocked", selfPwd, "false", "false"};
+                    }
                     return new String[]{"normal", "", "false", "false"};
                 }
                 if (!pkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, pkg)) {
@@ -525,7 +561,13 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (wRoot == null) continue;
             try { wRoot.refresh(); } catch (Throwable ignored) {}
             String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
-            if ("io.github.shellmind".equals(wPkg)) continue;
+            if ("io.github.shellmind".equals(wPkg)) {
+                String selfPwd = scanSelfWindowForPassword(wRoot, new int[]{1800});
+                if (selfPwd != null) {
+                    return new String[]{"payment_blocked", selfPwd, String.valueOf(hints[0]), String.valueOf(hints[1])};
+                }
+                continue;
+            }
             if (!wPkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, wPkg)) {
                 return new String[]{"payment_blocked", "当前窗口属于隐私黑名单应用 (" + wPkg + ")",
                         String.valueOf(hints[0]), String.valueOf(hints[1])};
@@ -893,9 +935,15 @@ public class ShellMindAccessibilityService extends AccessibilityService {
                 if (win == null) continue;
                 AccessibilityNodeInfo wRoot = win.getRoot();
                 if (wRoot == null) continue;
+                try { wRoot.refresh(); } catch (Throwable ignored) {}
                 String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
-                // Skip ShellMind's own UI / floating HUD windows so it never locks itself
+                // For ShellMind's own UI windows, allow normal chat/buttons while still blocking visible password/API-key inputs
                 if ("io.github.shellmind".equals(wPkg)) {
+                    String selfPwdHit = scanSelfWindowForPassword(wRoot, new int[]{1500});
+                    if (selfPwdHit != null) {
+                        lastScreenSensitive = true;
+                        return selfPwdHit;
+                    }
                     continue;
                 }
                 if (!wPkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, wPkg)) {
@@ -917,10 +965,12 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             lastScreenSensitive = false;
             return null;
         }
+        try { root.refresh(); } catch (Throwable ignored) {}
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
         if ("io.github.shellmind".equals(pkg)) {
-            lastScreenSensitive = false;
-            return null;
+            String selfPwdHit = scanSelfWindowForPassword(root, new int[]{1500});
+            lastScreenSensitive = (selfPwdHit != null);
+            return selfPwdHit;
         }
         if (!pkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, pkg)) {
             lastScreenSensitive = true;

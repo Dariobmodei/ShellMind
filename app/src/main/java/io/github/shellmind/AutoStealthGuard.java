@@ -173,6 +173,7 @@ public final class AutoStealthGuard {
     private static final String PREF_PREV_ADB_WIFI = "stealth_prev_adb_wifi";
     private static final String PREF_PREV_ADB = "stealth_prev_adb";
     private static final String PREF_PREV_DEV = "stealth_prev_dev";
+    private static final String PREF_PREV_HUD_ACTIVE = "stealth_prev_hud_active";
     private static final String PREF_PREV_SNAPSHOT_SAVED = "stealth_prev_snapshot_saved";
 
     private AutoStealthGuard() {}
@@ -274,6 +275,43 @@ public final class AutoStealthGuard {
     }
 
     /**
+     * 统一真隐身状态判定（与 1 级手动真隐身保持单一真值）。
+     */
+    public static boolean isTrueStealthActive(Context ctx) {
+        return isLevel1ManualStealthActive(ctx);
+    }
+
+    public static final class StealthToggleResult {
+        public final boolean stealthActive;
+        public final boolean failed;
+        public final String title;
+        public final String message;
+
+        public StealthToggleResult(boolean stealthActive, boolean failed, String title, String message) {
+            this.stealthActive = stealthActive;
+            this.failed = failed;
+            this.title = title != null ? title : "";
+            this.message = message != null ? message : "";
+        }
+    }
+
+    /**
+     * 统一全端真隐身切换入口（长按快捷方式 / 磁贴 / 外部广播）：
+     * 已处于真隐身时无损恢复，否则进入真隐身（支持 forceFull 强制关闭 USB 调试与开发者选项）。
+     */
+    public static StealthToggleResult toggleTrueStealth(Context ctx, boolean forceFull) {
+        boolean wasActive = isTrueStealthActive(ctx);
+        String msg = wasActive ? exitTrueStealth(ctx) : enterTrueStealth(ctx, forceFull);
+        boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
+        if (wasActive) {
+            return new StealthToggleResult(failed, failed,
+                    failed ? "隐身恢复未完成" : "已退出隐身模式", msg);
+        }
+        return new StealthToggleResult(!failed, failed,
+                failed ? "防检测隐身未开启" : "已进入真隐身模式", msg);
+    }
+
+    /**
      * 检查当前是否存在活跃调试/副屏/无障碍风险态（用于 2 级轮询器低耗电惰性判断）。
      */
     public static boolean hasActiveSensitiveRiskState(Context ctx) {
@@ -299,11 +337,16 @@ public final class AutoStealthGuard {
             String wifiAdb = Settings.Global.getString(app.getContentResolver(), "adb_wifi_enabled");
             String usbAdb = Settings.Global.getString(app.getContentResolver(), "adb_enabled");
             String devOpts = Settings.Global.getString(app.getContentResolver(), "development_settings_enabled");
+            boolean hudWasActive = false;
+            try {
+                hudWasActive = OverlayHudManager.isShowingAny();
+            } catch (Throwable ignored) {}
             sp.edit()
                     .putBoolean(PREF_PREV_SNAPSHOT_SAVED, true)
                     .putBoolean(PREF_PREV_ADB_WIFI, "1".equals(wifiAdb))
                     .putBoolean(PREF_PREV_ADB, "1".equals(usbAdb))
                     .putBoolean(PREF_PREV_DEV, "1".equals(devOpts))
+                    .putBoolean(PREF_PREV_HUD_ACTIVE, hudWasActive)
                     .apply();
         } catch (Throwable ignored) {}
     }
@@ -348,16 +391,24 @@ public final class AutoStealthGuard {
      * 并保存进入前状态快照供退出时真实还原。
      */
     public static String enterTrueStealth(Context ctx) {
+        return enterTrueStealth(ctx, false);
+    }
+
+    public static String enterTrueStealth(Context ctx, boolean forceFull) {
         if (ctx == null) {
             return "未能进入隐身模式：上下文无效。";
         }
         Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         savePreStealthSnapshot(app);
         UsageStatsForegroundWatcher.stop();
+        syncManualStealthOverride(true);
 
         PrivilegeSeedManager.forceDisableOwnAccessibility(app);
         PrivilegeExecutor.releaseBgDisplay();
         ConfigManager.setCleanShieldStealthActive(app, true);
+        try {
+            OverlayHudManager.dismissAll(app);
+        } catch (Throwable ignored) {}
         ExoRemoteClient.stopBackgroundNetworkActivity(app);
         MobileCompanionServer.stopQuietly();
         ShizukuCompatHub.stopHubQuietly();
@@ -367,7 +418,7 @@ public final class AutoStealthGuard {
                 || PrivilegeExecutor.detectBestMode() == PrivilegeExecutor.Mode.ROOT;
         PrivilegeSeedManager.putGlobal(app, "adb_wifi_enabled", "0");
         boolean usbNow = PrivilegeSeedManager.isUsbPlugged(app);
-        if (hasPriv && !usbNow) {
+        if (hasPriv && (forceFull || !usbNow)) {
             PrivilegeSeedManager.putGlobal(app, "adb_enabled", "0");
             PrivilegeSeedManager.putGlobal(app, "development_settings_enabled", "0");
         }
@@ -380,14 +431,15 @@ public final class AutoStealthGuard {
         } catch (Throwable ignored) {}
         boolean a11yOn = PrivilegeSeedManager.isOwnAccessibilityEnabled(app);
 
-        SelfDiagnostics.log("STEALTH", "enterTrueStealth hasPriv=" + hasPriv
-                + " usbNow=" + usbNow + " adbOn=" + adbOn + " wifiAdbOn=" + wifiAdbOn + " a11yOn=" + a11yOn);
+        SelfDiagnostics.log("STEALTH", "enterTrueStealth forceFull=" + forceFull
+                + " hasPriv=" + hasPriv + " usbNow=" + usbNow
+                + " adbOn=" + adbOn + " wifiAdbOn=" + wifiAdbOn + " a11yOn=" + a11yOn);
 
         if (!adbOn && !wifiAdbOn && !a11yOn) {
             FeedbackController.pulseSuccess(app);
             return "已进入真隐身模式：无障碍、后台副屏、无线调试与 USB 调试已全部关闭，可放心打开银行或游戏应用。";
         }
-        if (usbNow && !wifiAdbOn && !a11yOn) {
+        if (!forceFull && usbNow && !wifiAdbOn && !a11yOn) {
             FeedbackController.pulseSuccess(app);
             return "已进入隐身模式：无障碍、后台副屏与无线调试已关闭（检测到当前连着数据线，已保留 USB 调试；拔线后再点可全关）。";
         }
@@ -402,8 +454,24 @@ public final class AutoStealthGuard {
             return "未能退出隐身模式：上下文无效。";
         }
         Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        boolean prevHudActive = false;
+        try {
+            SharedPreferences sp = ConfigManager.prefs(app);
+            prevHudActive = sp != null && sp.getBoolean(PREF_PREV_HUD_ACTIVE, false);
+            if (sp != null) {
+                sp.edit().putBoolean(PREF_PREV_HUD_ACTIVE, false).apply();
+            }
+        } catch (Throwable ignored) {}
         ConfigManager.setCleanShieldStealthActive(app, false);
+        syncManualStealthOverride(false);
         restoreFromPreStealthSnapshot(app, true);
+        if (prevHudActive) {
+            try {
+                if (ConfigManager.isPartEnabled(app, "overlay-hud") && PrivilegeSeedManager.canDrawOverlays(app)) {
+                    OverlayHudManager.showCapsule(app);
+                }
+            } catch (Throwable ignored) {}
+        }
         if (ConfigManager.isPartEnabled(app, "exo-remote")) {
             MobileCompanionServer.ensureStarted(app);
             ExoRemoteClient.startOrEnsureMobileWorkerLoop(app);

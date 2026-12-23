@@ -153,7 +153,7 @@ public class ExoRemoteClient {
         lastKnownDesktopOffline = false;
     }
 
-    private static void markDesktopOffline() {
+    public static void markDesktopOffline() {
         lastKnownDesktopOffline = true;
     }
 
@@ -5158,9 +5158,76 @@ public class ExoRemoteClient {
         }
     }
 
+    /**
+     * 统一判断当前是否具备电脑记忆拉取/上报条件：
+     * 非隐身态下，只要已配置多通道主机（含纯 4G 远程 E2EE / 新版 USB 引擎）、或已通过旧单机配对、或已探测到 USB 直连即允许同步。
+     */
+    public static boolean canSyncDesktopMemory(Context ctx) {
+        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
+            return false;
+        }
+        if (ExoHostProfileStore.hasAnyConfiguredHost(ctx)) {
+            return true;
+        }
+        return ConfigManager.isExoPaired(ctx) || isUsbDirectDetected();
+    }
+
+    private static List<DualMemoryVault.MemoryCard> parseMemoryCardsFromEngineJson(JSONObject data) {
+        if (data == null) return Collections.emptyList();
+        JSONArray wrappedArr = data.optJSONArray("value");
+        if (wrappedArr != null) {
+            return DualMemoryVault.parseRemoteMemoryCardsJson(wrappedArr.toString());
+        }
+        return DualMemoryVault.parseRemoteMemoryCardsJson(data.toString());
+    }
+
+    private static ExoHostProfileStore.HostProfile resolveMemorySyncHostProfile(Context ctx) {
+        if (ctx == null) return null;
+        ExoHostProfileStore.HostProfile activeHost = ExoHostProfileStore.getActiveHost(ctx);
+        if (activeHost != null && activeHost.hasAnyEndpoint()) {
+            return activeHost;
+        }
+        String usbOrigin = getLastDetectedUsbOrigin();
+        if (usbOrigin.isEmpty()) {
+            usbOrigin = ConfigManager.getEphemeralUsbHubUrl();
+        }
+        if (!usbOrigin.isEmpty()) {
+            return new ExoHostProfileStore.HostProfile(
+                    "ephemeral-usb",
+                    ConfigManager.getDesktopName(ctx),
+                    usbOrigin,
+                    Collections.emptyList(),
+                    Collections.emptyList(),
+                    ConfigManager.getHubToken(ctx),
+                    "",
+                    "",
+                    ExoHostProfileStore.DEFAULT_AGENT_HOST_ID);
+        }
+        return null;
+    }
+
     public static MemoryCardsSyncResult fetchExoskeletonMemoryCards(Context ctx) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)
-                || !ConfigManager.isExoPaired(ctx)) {
+        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
+            return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(), "offline_or_unpaired");
+        }
+        // 优先走多通道外骨骼引擎（自动路由 USB / 局域网 / 4G 远程 E2EE），失败时仅对非 E2EE 旧单机配置兼容回退
+        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
+        if (activeHost != null && activeHost.hasAnyEndpoint()) {
+            EngineJsonResponse er = requestEngineJson(
+                    ctx, activeHost, "GET", "/api/exoskeleton/memory/cards", null);
+            if (er.ok) {
+                List<DualMemoryVault.MemoryCard> cards = parseMemoryCardsFromEngineJson(er.data);
+                return new MemoryCardsSyncResult(true, false, er.status, cards, "synced");
+            }
+            if (er.status == 404) {
+                return new MemoryCardsSyncResult(false, true, er.status, Collections.emptyList(), "legacy_hub_404_fallback");
+            }
+            if (er.status == 401 || er.status == 403 || activeHost.hasE2ee()) {
+                return new MemoryCardsSyncResult(false, true, er.status, Collections.emptyList(),
+                        !er.error.isEmpty() ? er.error : ("http_" + er.status));
+            }
+        }
+        if (!ConfigManager.isExoPaired(ctx)) {
             return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(), "offline_or_unpaired");
         }
         String hubUrl = ConfigManager.getEffectiveHubUrl(ctx);
@@ -5254,8 +5321,8 @@ public class ExoRemoteClient {
         if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
             return new MemoryMarkStaleResult(false, true, 0, "offline_or_unpaired");
         }
-        // 优先走多通道外骨骼引擎（支持 USB / 局域网 / 4G 远程 E2EE），失败再回退旧单机 hubUrl
-        ExoHostProfileStore.HostProfile activeHost = ExoHostProfileStore.getActiveHost(ctx);
+        // 优先走多通道外骨骼引擎（支持 USB / 局域网 / 4G 远程 E2EE），失败再按安全边界回退旧单机 hubUrl
+        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
         if (activeHost != null && activeHost.hasAnyEndpoint()) {
             JSONObject payload = buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, confirmed, "human");
             EngineJsonResponse er = requestEngineJson(
@@ -5265,6 +5332,11 @@ public class ExoRemoteClient {
             }
             if (er.outcomeUnknown) {
                 return new MemoryMarkStaleResult(false, true, er.status, "unknown_timeout");
+            }
+            if (er.status == 401 || er.status == 403 || er.status == 404 || activeHost.hasE2ee()) {
+                return new MemoryMarkStaleResult(false, true, er.status,
+                        er.status == 404 ? "legacy_hub_404_fallback"
+                                : (!er.error.isEmpty() ? er.error : ("http_" + er.status)));
             }
         }
         if (!ConfigManager.isExoPaired(ctx)) {
@@ -5405,8 +5477,31 @@ public class ExoRemoteClient {
             String title,
             String content
     ) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)
-                || !ConfigManager.isExoPaired(ctx)) {
+        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
+            return new MemoryProposeResult(false, true, 0, "offline_or_unpaired");
+        }
+        if (content == null || content.trim().isEmpty()) {
+            return new MemoryProposeResult(false, true, 0, "empty_content");
+        }
+        // 优先走多通道外骨骼引擎（自动路由 USB / 局域网 / 4G 远程 E2EE），失败再按安全边界回退旧单机 hubUrl
+        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
+        if (activeHost != null && activeHost.hasAnyEndpoint()) {
+            JSONObject payload = buildMemoryProposePayload(domain, title, content);
+            EngineJsonResponse er = requestEngineJson(
+                    ctx, activeHost, "POST", "/api/exoskeleton/memory/propose", payload);
+            if (er.ok) {
+                return new MemoryProposeResult(true, false, er.status, "proposed");
+            }
+            if (er.outcomeUnknown) {
+                return new MemoryProposeResult(false, true, er.status, "unknown_timeout");
+            }
+            if (er.status == 401 || er.status == 403 || er.status == 404 || activeHost.hasE2ee()) {
+                return new MemoryProposeResult(false, true, er.status,
+                        er.status == 404 ? "legacy_hub_404_fallback"
+                                : (!er.error.isEmpty() ? er.error : ("http_" + er.status)));
+            }
+        }
+        if (!ConfigManager.isExoPaired(ctx)) {
             return new MemoryProposeResult(false, true, 0, "offline_or_unpaired");
         }
         String hubUrl = ConfigManager.getEffectiveHubUrl(ctx);
@@ -5422,7 +5517,7 @@ public class ExoRemoteClient {
     ) {
         if (ctx == null || content == null || content.trim().isEmpty()) return;
         final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-        if (ConfigManager.isCleanShieldStealthActive(appCtx) || !ConfigManager.isExoPaired(appCtx)) {
+        if (!canSyncDesktopMemory(appCtx)) {
             return;
         }
         BOOTSTRAP_SYNC_EXECUTOR.execute(() -> {
@@ -6212,6 +6307,9 @@ public class ExoRemoteClient {
         lastDetectedUsbOrigin = "";
         lastUsbDetectedAtMs = 0L;
         ConfigManager.clearEphemeralUsbHubUrl();
+        if (ConfigManager.isUsbLoopbackUrl(lastDiscoveredHubUrl)) {
+            lastDiscoveredHubUrl = "";
+        }
     }
 
     public static boolean isUsbDirectDetected() {
@@ -6399,6 +6497,14 @@ public class ExoRemoteClient {
             if (!r.error.isEmpty()) lastErr = r.error;
         }
 
+        if (lastStatus != 401 && lastStatus != 403) {
+            clearUsbDirectCache();
+            markDesktopOffline();
+            if (ctx != null) {
+                ExoHostProfileStore.updateLastChannelStatus(
+                        ctx, host.hostId, ExoHostProfileStore.CHANNEL_OFFLINE, 0L);
+            }
+        }
         return new EngineJsonResponse(false, lastStatus, new JSONObject(), "NONE", "", false, lastErr);
     }
 
@@ -6431,7 +6537,14 @@ public class ExoRemoteClient {
         try {
             HttpWireResponse resp = executeHttpRequest(ctx, endpoint, method, headers, payload, connectMs, readMs);
             JSONObject parsed = parseJsonSafe(resp.body);
-            if (parsed == null) parsed = new JSONObject();
+            if (parsed == null) {
+                parsed = new JSONObject();
+                if (resp.body != null && resp.body.trim().startsWith("[")) {
+                    try {
+                        parsed.put("value", new JSONArray(resp.body.trim()));
+                    } catch (Throwable ignored) {}
+                }
+            }
             boolean ok = resp.code >= 200 && resp.code < 300;
             String err = ok ? "" : parsed.optString("error", "http_" + resp.code);
             return new EngineJsonResponse(ok, resp.code, parsed, channelTag, safeBase, false, err, false);

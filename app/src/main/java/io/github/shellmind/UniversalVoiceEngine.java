@@ -140,7 +140,7 @@ public class UniversalVoiceEngine {
 
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             SelfDiagnostics.log("VOICE", "RECORD_AUDIO permission missing");
-            cb.onVoiceError("尚未授予麦克风录音权限 (RECORD_AUDIO)");
+            cb.onVoiceError("还没开启麦克风权限，点下方「说话」即可授权");
             return;
         }
 

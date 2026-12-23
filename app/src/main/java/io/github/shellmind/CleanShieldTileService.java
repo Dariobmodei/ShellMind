@@ -23,11 +23,13 @@ public class CleanShieldTileService extends TileService {
         super.onClick();
         if (AutoStealthGuard.isLevel1ManualStealthActive(getApplicationContext())) {
             String msg = AutoStealthGuard.exitTrueStealth(getApplicationContext());
-            OverlayHudManager.updateStatus(getApplicationContext(), "退出防检测隐身模式", msg);
+            if (!AutoStealthGuard.isTrueStealthActive(getApplicationContext())) {
+                OverlayHudManager.updateStatus(getApplicationContext(), "退出防检测隐身模式", msg);
+            }
             Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
         } else {
             String msg = AutoStealthGuard.enterTrueStealth(getApplicationContext());
-            OverlayHudManager.updateStatus(getApplicationContext(), "防检测隐身模式", msg);
+            OverlayHudManager.dismissAll(getApplicationContext());
             Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
         }
         refreshTileState();

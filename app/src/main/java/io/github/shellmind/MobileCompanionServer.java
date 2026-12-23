@@ -1276,7 +1276,9 @@ public class MobileCompanionServer {
             JSONObject args = params.optJSONObject("arguments");
             if (args == null) args = new JSONObject();
 
-            JSONObject rawRes = bridge.executeMobileOp(mappedOp, args);
+            JSONObject rawRes = "mobile_status".equals(mappedOp)
+                    ? buildMobileStatusJson()
+                    : bridge.executeMobileOp(mappedOp, args);
             if (rawRes == null) rawRes = errorJson("exec_returned_null");
 
             String imageB64 = safeTrim(rawRes.optString("imageJpegB64", ""));
@@ -1321,19 +1323,72 @@ public class MobileCompanionServer {
         writeJsonResponse(out, 200, mcpErrorJson(id, -32601, "Method not found: " + method));
     }
 
+    private JSONObject buildMobileStatusJson() {
+        JSONObject resp = new JSONObject();
+        try {
+            String tok = safeTrim(bridge.getHubToken());
+            int port = getPort();
+            JSONArray urls = bridge.getCompanionUrls(port);
+            JSONObject manifest = bridge.getCompanionManifest(port, urls);
+            JSONArray savedRecipes = manifest != null ? manifest.optJSONArray("savedRecipes") : null;
+            int recipeCount = savedRecipes != null ? savedRecipes.length() : 0;
+            boolean vdReady = bridge.isVirtualDisplayReady();
+            resp.put("ok", true);
+            resp.put("service", "shellmind-mobile");
+            resp.put("version", BuildConfig.VERSION_NAME);
+            resp.put("contractVersion", 2);
+            resp.put("port", port);
+            resp.put("mcpPath", "/mcp");
+            resp.put("companionUrls", urls != null ? urls : new JSONArray());
+            resp.put("deviceId", safeTrim(bridge.getDeviceId()));
+            resp.put("deviceName", safeTrim(bridge.getDeviceName()));
+            resp.put("capabilities", bridge.getCapabilities() != null ? bridge.getCapabilities() : new JSONArray());
+            resp.put("virtualDisplayReady", vdReady);
+            resp.put("bgDisplayReady", vdReady);
+            resp.put("paired", !tok.isEmpty());
+            resp.put("savedRecipeCount", recipeCount);
+            resp.put("lastDesktopContactMs", lastDesktopContactAtMs);
+        } catch (Throwable ignored) {}
+        return resp;
+    }
+
     static String mapMcpToolToMobileOp(String toolName) {
         if (toolName == null) return "";
         switch (toolName.trim()) {
-            case "mobile_search": return "bg_search";
-            case "mobile_open": return "bg_open";
-            case "mobile_act": return "bg_act_batch";
-            case "mobile_snapshot": return "bg_snapshot";
-            case "mobile_scroll_collect": return "bg_scroll_collect";
-            case "mobile_recipe": return "bg_recipe";
-            case "mobile_handoff": return "bg_handoff_human";
-            case "mobile_catalog": return "bg_catalog";
-            case "mobile_close": return "bg_close";
-            default: return "";
+            case "mobile_search":
+            case "mobile_bg_search":
+                return "bg_search";
+            case "mobile_open":
+            case "mobile_bg_open":
+                return "bg_open";
+            case "mobile_act":
+            case "mobile_bg_act":
+            case "mobile_bg_act_batch":
+                return "bg_act_batch";
+            case "mobile_snapshot":
+            case "mobile_bg_snapshot":
+                return "bg_snapshot";
+            case "mobile_scroll_collect":
+            case "mobile_bg_scroll_collect":
+                return "bg_scroll_collect";
+            case "mobile_recipe":
+            case "mobile_bg_recipe":
+                return "bg_recipe";
+            case "mobile_handoff":
+            case "mobile_bg_handoff":
+            case "mobile_bg_handoff_human":
+                return "bg_handoff_human";
+            case "mobile_catalog":
+            case "mobile_bg_catalog":
+                return "bg_catalog";
+            case "mobile_close":
+            case "mobile_bg_close":
+                return "bg_close";
+            case "mobile_status":
+            case "mobile_bg_status":
+                return "mobile_status";
+            default:
+                return "";
         }
     }
 

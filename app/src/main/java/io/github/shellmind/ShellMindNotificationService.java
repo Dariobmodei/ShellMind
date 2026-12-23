@@ -159,6 +159,7 @@ public class ShellMindNotificationService extends NotificationListenerService {
                         combined.length() > 100 ? combined.substring(0, 100) : combined,
                         36
                 );
+                SelfDiagnostics.log("NOTIF_PICKUP", "auto captured pickup code=" + code + " from=" + pkg);
             }
         }
     }

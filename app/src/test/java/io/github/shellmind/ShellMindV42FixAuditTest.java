@@ -11,17 +11,31 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Proxy;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Base64;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -38,6 +52,14 @@ public class ShellMindV42FixAuditTest {
     public void tearDown() {
         PrivilegeSeedManager.setAccessibilityPulsedByShellMind(false);
         ShellMindAccessibilityService.setLastScreenSensitiveForTest(false);
+        AutoStealthGuard.syncManualStealthOverride(false);
+        ExoRemoteClient.testCellularOnlyOverride = null;
+        ExoRemoteClient.setUsbDirectOverrideForTest(null);
+        ExoRemoteClient.testDisableLocalhostDefaultPortsDiscovery = false;
+        ExoRemoteClient.clearUsbDirectCache();
+        ExoRemoteClient.setLastKnownDesktopOfflineForTest(false);
+        CommandCoordinator.setAgentLoopRunningForTest(false, null);
+        CommandCoordinator.clearSessionHistory();
     }
 
     // 1. SelfAdbReviver mTLS KeyManager (chooseEngineClientAlias) + RFC 5280 UTCTime (0x17) X.509 证书验证
@@ -269,6 +291,688 @@ public class ShellMindV42FixAuditTest {
         }
     }
 
+    // 8. 修复 1：设置弹窗持有独立 activeSettingsDialogRef，不再误覆写 activePairConnectDialogRef
+    @Test
+    public void settingsDialogUsesIndependentRefWithoutOverwritingPairConnectRef() throws Exception {
+        String mainSrc = readMainJava("MainActivity.java");
+        int settingsStart = mainSrc.indexOf("private void showSettingsDialog()");
+        assertTrue("showSettingsDialog must exist", settingsStart > 0);
+        int settingsEnd = mainSrc.indexOf("private void showDeviceHealthDialog()", settingsStart);
+        assertTrue("showDeviceHealthDialog must follow showSettingsDialog", settingsEnd > settingsStart);
+        String settingsBody = mainSrc.substring(settingsStart, settingsEnd);
+
+        assertTrue("showSettingsDialog must use activeSettingsDialogRef",
+                settingsBody.contains("activeSettingsDialogRef"));
+        assertFalse("showSettingsDialog must NOT touch activePairConnectDialogRef",
+                settingsBody.contains("activePairConnectDialogRef"));
+        assertFalse("showSettingsDialog must NOT touch pairConnectDialogReplacing",
+                settingsBody.contains("pairConnectDialogReplacing"));
+        assertFalse("showSettingsDialog must NOT touch pairConnectDialogShouldReopenOnResume",
+                settingsBody.contains("pairConnectDialogShouldReopenOnResume"));
+
+        int pairStart = mainSrc.indexOf("private void showPairConnectDialog()");
+        assertTrue(pairStart > 0);
+        int pairEnd = mainSrc.indexOf("private void buildPlusSheet()", pairStart);
+        assertTrue(pairEnd > pairStart);
+        String pairBody = mainSrc.substring(pairStart, pairEnd);
+        assertTrue("showPairConnectDialog must still manage activePairConnectDialogRef",
+                pairBody.contains("activePairConnectDialogRef = new java.lang.ref.WeakReference<>(dlgRef[0]);"));
+
+        int refreshStart = mainSrc.indexOf("private void refreshPairConnectDialogIfNeeded(");
+        int refreshEnd = mainSrc.indexOf("private void showPairConnectDialog()", refreshStart);
+        String refreshBody = mainSrc.substring(refreshStart, refreshEnd);
+        assertTrue(refreshBody.contains("activePairConnectDialogRef"));
+        assertFalse("refreshPairConnectDialogIfNeeded must NOT touch activeSettingsDialogRef",
+                refreshBody.contains("activeSettingsDialogRef"));
+    }
+
+    // 9. 修复 2：全端隐身入口（VoiceTriggerActivity + FastNluEngine）统一到 AutoStealthGuard，无 WRITE_SECURE_SETTINGS 亦可 1 级隐身与无损退出
+    @Test
+    public void stealthEntriesUnifiedToAutoStealthGuardWithToggleAndNoSecureSettings() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_v42_stealth").toFile();
+        try {
+            Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
+            assertFalse("Stealth must start inactive", AutoStealthGuard.isTrueStealthActive(ctx));
+
+            // 模拟 ACTION_CLEAN_SHIELD 第一次触发：进入真隐身
+            AutoStealthGuard.StealthToggleResult enterRes = AutoStealthGuard.toggleTrueStealth(ctx, false);
+            assertTrue("First toggle must enter stealth", enterRes.stealthActive);
+            assertFalse("Level-1 stealth must succeed without WRITE_SECURE_SETTINGS", enterRes.failed);
+            assertTrue(AutoStealthGuard.isTrueStealthActive(ctx));
+            assertTrue(ConfigManager.isCleanShieldStealthActive(ctx));
+
+            // 模拟 ACTION_CLEAN_SHIELD 第二次触发：无损退出恢复
+            AutoStealthGuard.StealthToggleResult exitRes = AutoStealthGuard.toggleTrueStealth(ctx, false);
+            assertFalse("Second toggle must exit stealth", exitRes.stealthActive);
+            assertFalse(exitRes.failed);
+            assertFalse(AutoStealthGuard.isTrueStealthActive(ctx));
+            assertFalse(ConfigManager.isCleanShieldStealthActive(ctx));
+
+            // FastNluEngine 语音指令「开启隐身模式」与「退出隐身模式」统一走 AutoStealthGuard
+            FastNluEngine.FastResult voiceOn = FastNluEngine.tryExecuteLocal(ctx, "开启隐身模式");
+            assertTrue(voiceOn.matched);
+            assertEquals("已进入防检测隐身模式", voiceOn.badge);
+            assertTrue(AutoStealthGuard.isTrueStealthActive(ctx));
+
+            FastNluEngine.FastResult voiceOff = FastNluEngine.tryExecuteLocal(ctx, "退出隐身模式");
+            assertTrue(voiceOff.matched);
+            assertEquals("已退出防检测隐身模式", voiceOff.badge);
+            assertFalse(AutoStealthGuard.isTrueStealthActive(ctx));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+
+        // 源码边界校验：VoiceTriggerActivity 与 FastNluEngine 不再直接走旧 PrivilegeSeedManager 隐身接口
+        String voiceSrc = readMainJava("VoiceTriggerActivity.java");
+        assertTrue(voiceSrc.contains("AutoStealthGuard.toggleTrueStealth"));
+        assertFalse(voiceSrc.contains("PrivilegeSeedManager.enterCleanShieldMode"));
+
+        String nluSrc = readMainJava("FastNluEngine.java");
+        assertTrue(nluSrc.contains("AutoStealthGuard.enterTrueStealth"));
+        assertTrue(nluSrc.contains("AutoStealthGuard.exitTrueStealth"));
+        assertFalse(nluSrc.contains("PrivilegeSeedManager.enterCleanShieldMode"));
+        assertFalse(nluSrc.contains("PrivilegeSeedManager.exitCleanShieldMode"));
+    }
+
+    // 10. 修复 3：打通多通道与 4G 远程 E2EE 下的电脑记忆拉取与偏好上报
+    @Test
+    public void remoteE2eeMultiChannelMemoryFetchAndProposeWorkWithoutLegacyPairing() throws Exception {
+        byte[] key32 = new byte[32];
+        for (int i = 0; i < 32; i++) key32[i] = (byte) (0x21 + i);
+        final String keyB64 = Base64.getEncoder().encodeToString(key32);
+        final String keyId = "a1b2c3d4";
+
+        final List<String> observedMethodAndPath = new CopyOnWriteArrayList<>();
+        final AtomicReference<String> observedProposeTitle = new AtomicReference<>("");
+        final AtomicReference<String> observedProposeContent = new AtomicReference<>("");
+        final AtomicInteger e2eeHitCount = new AtomicInteger(0);
+
+        String nonLoopbackIp = findNonLoopbackIpv4();
+        File tmpDir = Files.createTempDirectory("sm_v42_mem_e2ee").toFile();
+        try (ServerSocket ss = new ServerSocket(0)) {
+            final int port = ss.getLocalPort();
+            Thread server = new Thread(() -> {
+                while (!ss.isClosed()) {
+                    try (Socket sock = ss.accept()) {
+                        sock.setSoTimeout(3000);
+                        InputStream in = sock.getInputStream();
+                        StringBuilder hdr = new StringBuilder();
+                        int cur;
+                        while ((cur = in.read()) != -1) {
+                            hdr.append((char) cur);
+                            int len = hdr.length();
+                            if (len >= 4 && hdr.charAt(len - 4) == '\r' && hdr.charAt(len - 3) == '\n'
+                                    && hdr.charAt(len - 2) == '\r' && hdr.charAt(len - 1) == '\n') {
+                                break;
+                            }
+                        }
+                        String headerText = hdr.toString();
+                        String[] lines = headerText.split("\r\n");
+                        String reqLine = lines.length > 0 ? lines[0] : "";
+                        int contentLen = 0;
+                        for (String l : lines) {
+                            if (l.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                                contentLen = Integer.parseInt(l.substring("content-length:".length()).trim());
+                            }
+                        }
+                        byte[] bodyBytes = new byte[contentLen];
+                        int read = 0;
+                        while (read < contentLen) {
+                            int n = in.read(bodyBytes, read, contentLen - read);
+                            if (n < 0) break;
+                            read += n;
+                        }
+                        String reqBody = new String(bodyBytes, StandardCharsets.UTF_8);
+
+                        byte[] outBytes;
+                        if (reqLine.contains(ExoE2eeCrypto.E2EE_ENDPOINT_PATH)) {
+                            e2eeHitCount.incrementAndGet();
+                            JSONObject reqEnv = new JSONObject(reqBody);
+                            JSONObject inner = ExoE2eeCrypto.decryptRequestEnvelopeForVerify(
+                                    key32, keyId, reqEnv, System.currentTimeMillis(), 300_000L);
+                            String innerMethod = inner.getString("method");
+                            String innerPath = inner.getString("path");
+                            observedMethodAndPath.add(innerMethod + " " + innerPath);
+                            JSONObject respData = new JSONObject();
+                            if ("GET".equals(innerMethod) && "/api/exoskeleton/memory/cards".equals(innerPath)) {
+                                respData.put("cards", new JSONArray()
+                                        .put(new JSONObject()
+                                                .put("id", "mem-e2ee-1")
+                                                .put("path", "cortex/domains/work.md")
+                                                .put("category", "工作偏好")
+                                                .put("text", "远程 E2EE 同步来的记忆卡")));
+                            } else if ("POST".equals(innerMethod) && "/api/exoskeleton/memory/propose".equals(innerPath)) {
+                                JSONObject bObj = inner.getJSONObject("body");
+                                observedProposeTitle.set(bObj.optString("title", ""));
+                                observedProposeContent.set(bObj.optString("content", ""));
+                                respData.put("ok", true).put("id", "prop-1");
+                            }
+                            JSONObject respEnv = ExoE2eeCrypto.encryptResponseEnvelopeDeterministic(
+                                    key32, keyId, 200, respData,
+                                    ExoE2eeCrypto.generateRandomIv12(),
+                                    System.currentTimeMillis(),
+                                    reqEnv.getString("nonce"));
+                            outBytes = respEnv.toString().getBytes(StandardCharsets.UTF_8);
+                        } else if (reqLine.startsWith("GET /api/exoskeleton/memory/cards")) {
+                            observedMethodAndPath.add("GET /api/exoskeleton/memory/cards");
+                            outBytes = new JSONObject()
+                                    .put("cards", new JSONArray()
+                                            .put(new JSONObject()
+                                                    .put("id", "mem-usb-1")
+                                                    .put("path", "cortex/domains/usb.md")
+                                                    .put("text", "USB 引擎记忆卡")))
+                                    .toString().getBytes(StandardCharsets.UTF_8);
+                        } else if (reqLine.startsWith("POST /api/exoskeleton/memory/propose")) {
+                            observedMethodAndPath.add("POST /api/exoskeleton/memory/propose");
+                            JSONObject bObj = new JSONObject(reqBody);
+                            observedProposeTitle.set(bObj.optString("title", ""));
+                            observedProposeContent.set(bObj.optString("content", ""));
+                            outBytes = new JSONObject().put("ok", true).toString().getBytes(StandardCharsets.UTF_8);
+                        } else {
+                            outBytes = "{\"ok\":false}".getBytes(StandardCharsets.UTF_8);
+                        }
+
+                        String httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\n"
+                                + "Content-Length: " + outBytes.length + "\r\nConnection: close\r\n\r\n";
+                        OutputStream os = sock.getOutputStream();
+                        os.write(httpResp.getBytes(StandardCharsets.US_ASCII));
+                        os.write(outBytes);
+                        os.flush();
+                    } catch (Throwable ignored) {}
+                }
+            }, "sm-test-e2ee-mem");
+            server.setDaemon(true);
+            server.start();
+
+            Map<String, Object> spStore = new ConcurrentHashMap<>();
+            Context ctx = createInMemoryContext(tmpDir, spStore);
+            ExoRemoteClient.clearUsbDirectCache();
+            ExoRemoteClient.testCellularOnlyOverride = true; // 模拟纯 4G/5G 蜂窝网络
+            ExoRemoteClient.setUsbDirectOverrideForTest(false);
+            ExoRemoteClient.testDisableLocalhostDefaultPortsDiscovery = true;
+
+            // 未配置任何主机时，不能同步电脑记忆
+            assertFalse(ExoHostProfileStore.hasAnyConfiguredHost(ctx));
+            assertFalse(ExoRemoteClient.canSyncDesktopMemory(ctx));
+
+            boolean testedE2ee = nonLoopbackIp != null && !nonLoopbackIp.isEmpty();
+            ExoHostProfileStore.HostProfile host = testedE2ee
+                    ? new ExoHostProfileStore.HostProfile(
+                            "remote-e2ee-host",
+                            "实验室主机",
+                            "",
+                            Collections.emptyList(),
+                            Collections.singletonList("http://" + nonLoopbackIp + ":" + port),
+                            "", // 故意不放旧 token，使 ConfigManager.isExoPaired(ctx) == false
+                            keyB64,
+                            keyId,
+                            ExoHostProfileStore.DEFAULT_AGENT_HOST_ID)
+                    : new ExoHostProfileStore.HostProfile(
+                            "usb-only-host",
+                            "实验室主机",
+                            "http://127.0.0.1:" + port,
+                            Collections.emptyList(),
+                            Collections.emptyList(),
+                            "",
+                            "",
+                            "",
+                            ExoHostProfileStore.DEFAULT_AGENT_HOST_ID);
+            ExoHostProfileStore.upsertHost(ctx, host, true);
+            if (testedE2ee) {
+                assertTrue("Test host must have valid E2EE key+keyId", host.hasE2ee());
+            }
+
+            // 确认旧版单机 ConfigManager.isExoPaired 为 false，但多通道门禁放行！
+            assertFalse("Legacy isExoPaired must be false when no hub_token", ConfigManager.isExoPaired(ctx));
+            assertTrue("hasAnyConfiguredHost must be true", ExoHostProfileStore.hasAnyConfiguredHost(ctx));
+            assertTrue("canSyncDesktopMemory must be true for configured host",
+                    ExoRemoteClient.canSyncDesktopMemory(ctx));
+
+            // 隐身态下必须禁止同步
+            ConfigManager.setCleanShieldStealthActive(ctx, true);
+            assertFalse(ExoRemoteClient.canSyncDesktopMemory(ctx));
+            ConfigManager.setCleanShieldStealthActive(ctx, false);
+
+            // 1) 拉取电脑记忆卡（走 requestEngineJson / 4G E2EE）
+            ExoRemoteClient.MemoryCardsSyncResult fetchRes = ExoRemoteClient.fetchExoskeletonMemoryCards(ctx);
+            assertTrue("fetchExoskeletonMemoryCards must succeed over multi-channel/E2EE: " + fetchRes.message,
+                    fetchRes.ok);
+            assertEquals("Expected 1 card, got: " + fetchRes.cards.size() + " msg=" + fetchRes.message,
+                    1, fetchRes.cards.size());
+            String cardText = fetchRes.cards.get(0).text;
+            assertTrue("Unexpected card text=[" + cardText + "] testedE2ee=" + testedE2ee
+                            + " ip=" + nonLoopbackIp + " e2eeHits=" + e2eeHitCount.get()
+                            + " paths=" + observedMethodAndPath,
+                    cardText.contains(testedE2ee ? "远程 E2EE 同步来的记忆卡" : "USB 引擎记忆卡"));
+
+            // 2) 上报偏好记忆到电脑（走 requestEngineJson / 4G E2EE）
+            ExoRemoteClient.MemoryProposeResult propRes = ExoRemoteClient.proposeMemoryCardToDesktop(
+                    ctx, "work", "回复风格", "汇报结论先给核心数字");
+            assertTrue("proposeMemoryCardToDesktop must succeed over multi-channel/E2EE: " + propRes.message,
+                    propRes.synced);
+            assertEquals("回复风格", observedProposeTitle.get());
+            assertEquals("汇报结论先给核心数字", observedProposeContent.get());
+
+            assertTrue(observedMethodAndPath.contains("GET /api/exoskeleton/memory/cards"));
+            assertTrue(observedMethodAndPath.contains("POST /api/exoskeleton/memory/propose"));
+            if (testedE2ee) {
+                assertEquals("Both fetch and propose must travel through /api/exoskeleton/v1/e2ee",
+                        2, e2eeHitCount.get());
+            }
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+
+        // 源码门禁检查：MainActivity & CommandCoordinator 均放行多通道主机
+        String mainSrc = readMainJava("MainActivity.java");
+        assertTrue(mainSrc.contains("private boolean canSyncDesktopMemoryNow()"));
+        assertTrue(mainSrc.contains("ExoRemoteClient.canSyncDesktopMemory(this)"));
+        String coordSrc = readMainJava("CommandCoordinator.java");
+        assertTrue(coordSrc.contains("if (ExoRemoteClient.canSyncDesktopMemory(app))"));
+    }
+
+    // 11. 修复 4：后台副屏引导卡保存 pendingBgRetryPrompt，就绪后原子消费且仅续跑一次
+    @Test
+    public void bgPermissionGuideCardAutoResumeConsumesAtomicallyAndClearsOnCancelOrNewSession() throws Exception {
+        AtomicReference<String> pending = new AtomicReference<>("帮我在后台查一下明天北京天气");
+
+        // 未就绪时绝不消费
+        assertEquals("", MainActivity.consumePendingBgRetryPrompt(pending, false, false));
+        assertEquals("帮我在后台查一下明天北京天气", pending.get());
+
+        // 正在执行中时绝不消费
+        assertEquals("", MainActivity.consumePendingBgRetryPrompt(pending, true, true));
+        assertEquals("帮我在后台查一下明天北京天气", pending.get());
+
+        // 就绪且空闲时原子消费并立即清空防重
+        assertEquals("帮我在后台查一下明天北京天气", MainActivity.consumePendingBgRetryPrompt(pending, true, false));
+        assertEquals("", pending.get());
+
+        // 再次回调（如 binderReceived + pairSuccess 双重触发）绝不重复执行
+        assertEquals("", MainActivity.consumePendingBgRetryPrompt(pending, true, false));
+
+        // 源码接线检查：引导卡记录、先不用/新会话清空、唤醒回调续跑
+        String mainSrc = readMainJava("MainActivity.java");
+        assertTrue(mainSrc.contains("pendingBgRetryPrompt.set(retryPrompt.trim());"));
+        assertTrue(mainSrc.contains("后台副屏已就绪，正在自动续跑刚才的任务"));
+        assertTrue(mainSrc.contains("maybeResumePendingBgRetryTaskIfReady(false);"));
+        assertTrue(mainSrc.contains("maybeResumePendingBgRetryTaskIfReady(true);"));
+    }
+
+    // 12. 修复 5：统一 /doctor、全角 ／doctor、悬浮窗命令与桌面快捷方式 open_doctor 到新版设备状态体检弹窗
+    @Test
+    public void slashDoctorAndShortcutUnifiedToNewDeviceHealthDialog() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_v42_doctor").toFile();
+        final AtomicInteger openHealthCount = new AtomicInteger(0);
+        CommandCoordinator.UiSink mockSink = new CommandCoordinator.UiSink() {
+            @Override public void onUserTurn(String text) {}
+            @Override public void onFastReflexHit(FastNluEngine.FastResult result) {}
+            @Override public void onSystemNote(String note) {}
+            @Override public void onThought(String thought) {}
+            @Override public void onAssistantMessage(String markdown, String modelTag) {}
+            @Override public void onToolAudit(boolean approved, String title, String detail) {}
+            @Override public void onThemeUpdated() {}
+            @Override public void onConfigUpdated() {}
+            @Override public boolean requestHighRiskApproval(String p, String c, String e) { return false; }
+            @Override public void onBusyStateChanged(boolean busy) {}
+            @Override public void onOpenDeviceHealthRequested() {
+                openHealthCount.incrementAndGet();
+            }
+        };
+        try {
+            Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
+            CommandCoordinator.attachSink(mockSink);
+
+            assertTrue("/doctor must be handled by CommandCoordinator",
+                    CommandCoordinator.handleUserCommand(ctx, "/doctor"));
+            assertEquals(1, openHealthCount.get());
+
+            assertTrue("Full-width ／doctor must also be handled",
+                    CommandCoordinator.handleUserCommand(ctx, "\uFF0Fdoctor"));
+            assertEquals(2, openHealthCount.get());
+        } finally {
+            CommandCoordinator.detachSink(mockSink);
+            deleteRecursively(tmpDir);
+        }
+
+        String mainSrc = readMainJava("MainActivity.java");
+        int submitStart = mainSrc.indexOf("private void submitInputFromWorkbench()");
+        int submitEnd = mainSrc.indexOf("private void refreshModelSpinner()", submitStart);
+        String submitBody = mainSrc.substring(submitStart, submitEnd);
+        assertTrue("submitInputFromWorkbench /doctor must open showDeviceHealthDialog()",
+                submitBody.contains("showDeviceHealthDialog()"));
+        assertFalse("submitInputFromWorkbench must NOT call switchTab(\"doctor\")",
+                submitBody.contains("switchTab(\"doctor\")"));
+
+        int intentStart = mainSrc.indexOf("private void handleIncomingTabIntent(");
+        int intentEnd = mainSrc.indexOf("public boolean dispatchTouchEvent(", intentStart);
+        String intentBody = mainSrc.substring(intentStart, intentEnd);
+        assertTrue("ACTION_OPEN_TAB tab=doctor must open showDeviceHealthDialog()",
+                intentBody.contains("\"doctor\".equalsIgnoreCase(tab)")
+                        && intentBody.contains("showDeviceHealthDialog()"));
+    }
+
+    // 13. 修复 6：备份弹窗与悬浮窗文案修正一致
+    @Test
+    public void backupAndOverlayHudCopyAreHonestAndConsistent() throws Exception {
+        String mainSrc = readMainJava("MainActivity.java");
+        assertTrue(mainSrc.contains("\"导出脱敏备份到剪贴板（已自动去掉密钥和口令）\""));
+        assertTrue(mainSrc.contains("已检测到剪贴板中的配置备份"));
+        assertFalse("Must NOT mislead user with 导出加密备份", mainSrc.contains("导出加密备份"));
+        assertFalse("Must NOT mislead user with 已检测到加密备份", mainSrc.contains("已检测到加密备份"));
+
+        String hudSrc = readMainJava("OverlayHudManager.java");
+        assertTrue(hudSrc.contains("\"已关闭悬浮球，可在 抽屉 → 设置 → 屏幕边缘轻滑唤起 重新开启\""));
+        assertTrue(hudSrc.contains("btnToggleKeyboard.setText(\"⌨ 键盘\")"));
+        assertFalse("Must NOT have inconsistent no-space ⌨键盘 label", hudSrc.contains("\"⌨键盘\""));
+    }
+
+    // 14. 战场 1 复测闭环：自然口语隐身开关、口语查取件码、取件码去重不重复拼接
+    @Test
+    public void naturalStealthSwitchPickupQueryAndNoDuplicateConcatenation() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_v42_s1_retest").toFile();
+        try {
+            Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
+
+            // A. 自然口语隐身进退：隐身 / 开启隐身 / 进入隐身 / 一键隐身 / 打开隐身 <-> 退出隐身 / 关闭隐身 / 恢复开发者 / 取消隐身
+            for (String enterPhrase : java.util.Arrays.asList("隐身", "开启隐身", "进入隐身", "一键隐身", "打开隐身")) {
+                AutoStealthGuard.exitTrueStealth(ctx);
+                assertFalse(AutoStealthGuard.isTrueStealthActive(ctx));
+                FastNluEngine.FastResult onRes = FastNluEngine.tryExecuteLocal(ctx, enterPhrase);
+                assertTrue("Enter phrase must match offline: " + enterPhrase, onRes.matched);
+                assertEquals("已进入防检测隐身模式", onRes.badge);
+                assertTrue("Must enter level-1 stealth for: " + enterPhrase, AutoStealthGuard.isTrueStealthActive(ctx));
+            }
+            for (String exitPhrase : java.util.Arrays.asList("退出隐身", "关闭隐身", "恢复开发者", "取消隐身")) {
+                AutoStealthGuard.enterTrueStealth(ctx, false);
+                assertTrue(AutoStealthGuard.isTrueStealthActive(ctx));
+                FastNluEngine.FastResult offRes = FastNluEngine.tryExecuteLocal(ctx, exitPhrase);
+                assertTrue("Exit phrase must match offline: " + exitPhrase, offRes.matched);
+                assertEquals("已退出防检测隐身模式", offRes.badge);
+                assertFalse("Must exit level-1 stealth for: " + exitPhrase, AutoStealthGuard.isTrueStealthActive(ctx));
+            }
+            // 不误劫持场景卡片与疑问句
+            assertEquals(FastNluEngine.StealthCommandKind.NONE,
+                    FastNluEngine.matchOfflineStealthCommand("我要进银行打开隐身"));
+            assertEquals(FastNluEngine.StealthCommandKind.NONE,
+                    FastNluEngine.matchOfflineStealthCommand("把隐身和远程摆出来"));
+            assertEquals(FastNluEngine.StealthCommandKind.NONE,
+                    FastNluEngine.matchOfflineStealthCommand("为什么开启隐身模式后连不上电脑？"));
+
+            // B. 取件码落盘提取与重复拼接清理
+            assertEquals("菜鸟驿站 12-3-4567",
+                    FastNluEngine.extractQuickPocketNoteBody("帮我记个取件码 菜鸟驿站 12-3-4567"));
+            assertEquals("菜鸟驿站 12-3-4567",
+                    FastNluEngine.extractQuickPocketNoteBody("帮我记个取件码 菜鸟驿站 12-3-4567帮我记个取件码 菜鸟驿站 12-3-4567"));
+            assertEquals("菜鸟驿站 12-3-4567",
+                    FastNluEngine.extractQuickPocketNoteBody("帮我记个取件码 菜鸟驿站 12-3-4567 菜鸟驿站 12-3-4567"));
+
+            FastNluEngine.FastResult saveRes = FastNluEngine.tryExecuteLocal(ctx, "帮我记个取件码 菜鸟驿站 12-3-4567");
+            assertTrue(saveRes.matched);
+            assertTrue(saveRes.summary.contains("菜鸟驿站 12-3-4567"));
+            assertFalse("Saved summary must not duplicate pickup code",
+                    saveRes.summary.contains("12-3-4567帮我记个取件码"));
+
+            JSONArray stored = DualMemoryVault.loadPocketItems(ctx, true);
+            assertEquals(1, stored.length());
+            assertEquals("菜鸟驿站 12-3-4567", stored.getJSONObject(0).getString("topic"));
+            assertEquals("", stored.getJSONObject(0).getString("note"));
+            assertEquals("菜鸟驿站 12-3-4567",
+                    DualMemoryVault.formatPocketDisplayLine("菜鸟驿站 12-3-4567", "菜鸟驿站 12-3-4567", " · "));
+            assertEquals("菜鸟驿站东门二号柜 12-3-4567 顺手帮室友带一下",
+                    DualMemoryVault.formatPocketDisplayLine(
+                            "菜鸟驿站东门二号柜 12-3-4567",
+                            "菜鸟驿站东门二号柜 12-3-4567 顺手帮室友带一下",
+                            " · "));
+
+            // C. 口语查取件码命中（先于问号拦截与无 AI 兜底）
+            for (String queryPhrase : java.util.Arrays.asList(
+                    "我刚才记了什么取件码",
+                    "我刚才记了什么取件码？",
+                    "刚才记的取件码",
+                    "我的取件码是什么",
+                    "取件码有哪些",
+                    "查一下取件码"
+            )) {
+                assertEquals("Should classify as PICKUP_CODE: " + queryPhrase,
+                        FastNluEngine.PocketQueryKind.PICKUP_CODE,
+                        FastNluEngine.matchOfflinePocketQuery(queryPhrase));
+                FastNluEngine.FastResult qRes = FastNluEngine.tryExecuteLocal(ctx, queryPhrase);
+                assertTrue("Query must hit offline PocketLedger: " + queryPhrase, qRes.matched);
+                assertTrue("Query reply must contain pickup code: " + queryPhrase,
+                        qRes.summary.contains("菜鸟驿站 12-3-4567"));
+                assertFalse("Query reply must not duplicate pickup code: " + queryPhrase,
+                        qRes.summary.contains("12-3-4567：菜鸟驿站")
+                                || qRes.summary.contains("12-3-4567帮我记"));
+            }
+            assertEquals(FastNluEngine.PocketQueryKind.NONE,
+                    FastNluEngine.matchOfflinePocketQuery("怎么查取件码？"));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    // 15. 战场 1 复测闭环：真隐身禁唤悬浮窗、MainActivity 不弹回 L1、体检第 6 项新文案、去 (RECORD_AUDIO) 与 logcat 防护
+    @Test
+    public void stealthOverlayBlockingL1StabilityCleanCopyAndLogcatGuard() throws Exception {
+        // 1) VoiceTriggerActivity & OverlayHudManager 真隐身禁唤悬浮窗
+        String voiceSrc = readMainJava("VoiceTriggerActivity.java");
+        assertTrue(voiceSrc.contains("if (res.stealthActive || AutoStealthGuard.isTrueStealthActive(getApplicationContext()))"));
+        assertTrue(voiceSrc.contains("OverlayHudManager.dismissAll(getApplicationContext())"));
+
+        String hudSrc = readMainJava("OverlayHudManager.java");
+        assertTrue(hudSrc.contains("AutoStealthGuard.isTrueStealthActive(ctx)"));
+        assertTrue(hudSrc.contains("l1Root.setClipToOutline(true);"));
+        assertTrue(hudSrc.contains("还没开启麦克风权限，点下方「说话」即可授权"));
+
+        // 2) MainActivity.onResume 不再无条件把 L1 弹回 L0，且真隐身时主动清零悬浮窗
+        String mainSrc = readMainJava("MainActivity.java");
+        int resumeStart = mainSrc.indexOf("protected void onResume()");
+        int resumeEnd = mainSrc.indexOf("public void onWindowFocusChanged(", resumeStart);
+        String resumeBody = mainSrc.substring(resumeStart, resumeEnd);
+        assertFalse("onResume must NOT force-collapse L1 back to L0",
+                resumeBody.contains("collapseToCapsuleIfExpanded"));
+        assertTrue("onResume must dismiss overlay if true stealth is active",
+                resumeBody.contains("AutoStealthGuard.isTrueStealthActive(this)")
+                        && resumeBody.contains("OverlayHudManager.dismissAll(this)"));
+
+        // 3) 体检第 6 项更新文案 + 去 (RECORD_AUDIO) 常量
+        String doctorDetail = ShellMindDoctor.humanizeExoBridgeDetail("");
+        assertTrue("Doctor seam-6 must use updated capsule copy",
+                doctorDetail.contains("点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对"));
+        assertFalse("Doctor seam-6 must not use outdated 随身助理 prompt",
+                doctorDetail.contains("点顶部「随身助理」"));
+
+        String voiceEngineSrc = readMainJava("UniversalVoiceEngine.java");
+        assertFalse("Voice error must not expose raw (RECORD_AUDIO) constant",
+                voiceEngineSrc.contains("(RECORD_AUDIO)"));
+        assertTrue(voiceEngineSrc.contains("还没开启麦克风权限，点下方「说话」即可授权"));
+
+        // 4) 普通非特权路径拦截全设备 logcat，避免 Android 14 弹出 LogAccessDialogActivity
+        assertTrue(PrivilegeExecutor.isUnsafeUnprivilegedLogcatCommand("logcat -d"));
+        assertTrue(PrivilegeExecutor.isUnsafeUnprivilegedLogcatCommand("/system/bin/logcat -d -t 50"));
+        assertTrue(PrivilegeExecutor.isUnsafeUnprivilegedLogcatCommand("echo hi; logcat -d"));
+        assertFalse(PrivilegeExecutor.isUnsafeUnprivilegedLogcatCommand("getprop ro.product.model"));
+        assertFalse(PrivilegeExecutor.isUnsafeUnprivilegedLogcatCommand("dumpsys battery"));
+
+        // 5) HudForegroundService.demoteMicQuietly 严禁调 startForegroundService，防止 dismissAll 竞态引发 ForegroundServiceDidNotStartInTimeException
+        String fgsSrc = readMainJava("HudForegroundService.java");
+        int demoteStart = fgsSrc.indexOf("public static void demoteMicQuietly(");
+        int demoteEnd = fgsSrc.indexOf("public static void stopQuietly(", demoteStart);
+        assertTrue(demoteStart > 0 && demoteEnd > demoteStart);
+        String demoteBody = fgsSrc.substring(demoteStart, demoteEnd);
+        assertFalse("demoteMicQuietly must NEVER call startForegroundService",
+                demoteBody.contains("startForegroundService"));
+        assertTrue("HudForegroundService.ensureStarted must respect true stealth guard",
+                fgsSrc.contains("AutoStealthGuard.isTrueStealthActive(app)"));
+    }
+
+    // 16. 战场 2 复测闭环：活跃 turn 禁覆写 SESSION_HISTORY、单条热换肤审计、本机完成标签、exo_remote 失败标未完成、自身密码框拦截、磁吸卡实时刷新
+    @Test
+    public void battlefield2SixFixesRegressionGuards() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_v42_b2_fixes").toFile();
+        final List<String> vaultScopes = new CopyOnWriteArrayList<>();
+        DualMemoryVault.VaultChangeListener listener = vaultScopes::add;
+        DualMemoryVault.addChangeListener(listener);
+        try {
+            Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
+
+            // (1) 活跃 turn 期间严禁 reloadActiveSessionIntoMemory 用磁盘旧历史覆写内存 SESSION_HISTORY
+            HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(ctx);
+            JSONArray oldDiskHistory = new JSONArray()
+                    .put(new JSONObject()
+                            .put("role", "user")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", "上一轮问题"))));
+            HarnessSessionStore.saveLlmHistory(ctx, meta.id, oldDiskHistory);
+            CommandCoordinator.setAgentLoopRunningForTest(false, null);
+            CommandCoordinator.reloadActiveSessionIntoMemory(ctx);
+            assertEquals(1, CommandCoordinator.snapshotHistory().length());
+
+            // 模拟进入活跃 turn（例如正在阻塞等待 request_credential_card 或 askUserApproval）
+            CommandCoordinator.setAgentLoopRunningForTest(true, meta.id);
+            assertTrue(CommandCoordinator.isTurnInFlight());
+            assertTrue(CommandCoordinator.isSessionRunning(meta.id));
+            assertTrue(MainActivity.shouldSkipDiskTimelineReload(true, 0));
+            assertTrue(MainActivity.shouldSkipDiskTimelineReload(false, 1));
+            assertFalse(MainActivity.shouldSkipDiskTimelineReload(false, 0));
+
+            CommandCoordinator.appendRawTurnToHistoryForTest(new JSONObject()
+                    .put("role", "user")
+                    .put("parts", new JSONArray().put(new JSONObject().put("text", "本轮新问题"))));
+            CommandCoordinator.appendRawTurnToHistoryForTest(new JSONObject()
+                    .put("role", "model")
+                    .put("parts", new JSONArray().put(new JSONObject().put("functionCall",
+                            new JSONObject().put("name", "run_shell")))));
+            assertEquals(3, CommandCoordinator.snapshotHistory().length());
+
+            // 活跃期间误触发 reloadActiveSessionIntoMemory -> 必须拦截，内存保持 3 条绝不回退！
+            CommandCoordinator.reloadActiveSessionIntoMemory(ctx);
+            JSONArray afterBlockedReload = CommandCoordinator.snapshotHistory();
+            assertEquals("Active turn SESSION_HISTORY must NOT be rolled back by disk reload",
+                    3, afterBlockedReload.length());
+            assertEquals("本轮新问题", afterBlockedReload.getJSONObject(1)
+                    .getJSONArray("parts").getJSONObject(0).getString("text"));
+
+            // 结束 turn 后恢复允许重载
+            CommandCoordinator.setAgentLoopRunningForTest(false, null);
+            CommandCoordinator.reloadActiveSessionIntoMemory(ctx);
+            assertEquals(1, CommandCoordinator.snapshotHistory().length());
+
+            // (2) update_theme 先 emitToolAudit 写盘再触发 sink.onThemeUpdated()，杜绝重复渲染 2 条审计卡
+            String coordSrc = readMainJava("CommandCoordinator.java");
+            int themeStart = coordSrc.indexOf("if (\"update_theme\".equals(name))");
+            int themeEnd = coordSrc.indexOf("if (\"assemble_surface\".equals(name))", themeStart);
+            assertTrue(themeStart > 0 && themeEnd > themeStart);
+            String themeBody = coordSrc.substring(themeStart, themeEnd);
+            int auditIdx = themeBody.indexOf("emitToolAudit(");
+            int updateIdx = themeBody.indexOf("sink.onThemeUpdated()");
+            assertTrue("update_theme must emitToolAudit before sink.onThemeUpdated()",
+                    auditIdx > 0 && updateIdx > auditIdx);
+
+            // (3) 手机独立模型结果卡右上角显示「本机完成」，仅电脑外骨骼/远程引擎显示「电脑完成」
+            assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel("ShellMind · gemini-2.5-flash"));
+            assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel("ShellMind · deepseek-chat"));
+            assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel("ShellMind · local-mock"));
+            assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel("本地秒执行"));
+            assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel(""));
+            assertEquals("电脑完成", MainActivity.resolveResultCardMetaLabel("ShellMind · 电脑端 · 深度思考"));
+            assertEquals("电脑完成", MainActivity.resolveResultCardMetaLabel("ShellMind · 电脑端 AI · claude"));
+            assertEquals("电脑完成", MainActivity.resolveResultCardMetaLabel("ShellMind · 远程中继 · 主机"));
+            assertEquals("电脑完成", MainActivity.resolveResultCardMetaLabel("实验室主机 · 加密直连"));
+
+            // (4) exo_remote 未配对/离线/失败标未完成（琥珀色），仅真实成功标完成
+            assertFalse(CommandCoordinator.isExoRemoteAuditSuccess("state", false,
+                    "尚未配对桌面端（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）"));
+            assertFalse(CommandCoordinator.isExoRemoteAuditSuccess("state", null, "尚未配对桌面端"));
+            assertFalse(CommandCoordinator.isExoRemoteAuditSuccess("command", null, "暂未连上电脑，请求超时"));
+            assertFalse(CommandCoordinator.isExoRemoteAuditSuccess("dialogue_send", false,
+                    "{\"ok\":false,\"error\":\"unpaired\"}"));
+            assertFalse(CommandCoordinator.isExoRemoteAuditSuccess("artifact_upload", null,
+                    "{\"ok\":false,\"error\":\"no_image_or_active_bg_display\"}"));
+            assertTrue(CommandCoordinator.isExoRemoteAuditSuccess("state", true, "桌面端在线\n{\"seq\":12}"));
+            assertTrue(CommandCoordinator.isExoRemoteAuditSuccess("dialogue_send", true, "{\"ok\":true,\"id\":\"d1\"}"));
+            assertFalse("Unpaired exo_remote should render amber 未完成 instead of red 已拦截",
+                    MainActivity.isSecurityBlockedAudit("连接电脑 [state]", "尚未配对桌面端"));
+
+            // (5) ShellMindAccessibilityService 自身窗口不再一刀切跳过：可见密码框必须触发敏感拦截
+            String pwdReason = ShellMindAccessibilityService.classifyOwnWindowPasswordField(true, true);
+            assertNotNull("Visible password field in own window must be flagged sensitive", pwdReason);
+            assertTrue(pwdReason.contains("isPassword=true"));
+            assertNull(ShellMindAccessibilityService.classifyOwnWindowPasswordField(true, false));
+            assertNull(ShellMindAccessibilityService.classifyOwnWindowPasswordField(false, true));
+
+            String a11ySrc = readMainJava("ShellMindAccessibilityService.java");
+            assertTrue(a11ySrc.contains("scanSelfWindowForPassword("));
+            int guardIdx = a11ySrc.indexOf("private String[] evaluateDisplayGuardDetails(");
+            int guardEnd = a11ySrc.indexOf("private void scanNodeForGuard(", guardIdx);
+            String guardBody = a11ySrc.substring(guardIdx, guardEnd);
+            assertTrue("evaluateDisplayGuardDetails must scan own window for password fields",
+                    guardBody.contains("scanSelfWindowForPassword("));
+            int scanAllIdx = a11ySrc.indexOf("public String scanSensitiveAcrossAllWindows()");
+            int scanAllEnd = a11ySrc.indexOf("private String scanNodeForSensitive(", scanAllIdx);
+            String scanAllBody = a11ySrc.substring(scanAllIdx, scanAllEnd);
+            assertTrue("scanSensitiveAcrossAllWindows must scan own window for password fields",
+                    scanAllBody.contains("scanSelfWindowForPassword("));
+
+            // (6) DualMemoryVault 写入触发实时刷新监听 + pickMostRecentActiveCard 展示最新记忆
+            DualMemoryVault.addPocketItem(ctx, "pickup", "取件码 88-2-9012", "菜鸟驿站 88-2-9012", 36);
+            assertTrue("addPocketItem must notify pocket change", vaultScopes.contains("pocket"));
+            vaultScopes.clear();
+
+            DualMemoryVault.appendDreamingMemory(ctx, "correction", "习惯1", "旧偏好内容", true);
+            DualMemoryVault.appendDreamingMemory(ctx, "correction", "习惯2", "最新偏好：周报放周一上午发", true);
+            assertTrue("appendDreamingMemory must notify memory change", vaultScopes.contains("memory"));
+            List<DualMemoryVault.MemoryCard> memCards = DualMemoryVault.loadHumanMemoryCards(ctx);
+            DualMemoryVault.MemoryCard latest = DualMemoryVault.pickMostRecentActiveCard(ctx, memCards);
+            assertNotNull(latest);
+            assertTrue("Latest memory preview must pick newly added memory",
+                    latest.text.contains("最新偏好：周报放周一上午发"));
+
+            // MainActivity 源码接线校验
+            String mainSrc = readMainJava("MainActivity.java");
+            assertTrue(mainSrc.contains("shouldSkipDiskTimelineReload(CommandCoordinator.isAgentLoopRunning(), pendingLatches.size())"));
+            assertTrue(mainSrc.contains("resolveResultCardMetaLabel(cleanSender)"));
+            assertTrue(mainSrc.contains("DualMemoryVault.addChangeListener(vaultChangeListener);"));
+            assertTrue(mainSrc.contains("DualMemoryVault.removeChangeListener(vaultChangeListener);"));
+            assertTrue(mainSrc.contains("public void onVaultDataUpdated(String scope)"));
+        } finally {
+            DualMemoryVault.removeChangeListener(listener);
+            CommandCoordinator.setAgentLoopRunningForTest(false, null);
+            CommandCoordinator.clearSessionHistory();
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    private static String readMainJava(String fileName) throws Exception {
+        File direct = new File("src/main/java/io/github/shellmind/" + fileName);
+        if (!direct.exists()) {
+            direct = new File("app/src/main/java/io/github/shellmind/" + fileName);
+        }
+        assertTrue("Main source file must exist: " + direct.getPath(), direct.exists());
+        return new String(Files.readAllBytes(direct.toPath()), StandardCharsets.UTF_8);
+    }
+
+    private static String findNonLoopbackIpv4() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String ip = addr.getHostAddress();
+                        if (ip != null && !ip.startsWith("127.") && !ip.startsWith("169.254.")) {
+                            return ip;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     private static Context createInMemoryContext(File filesDir, Map<String, Object> spStore) {
         SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
                 SharedPreferences.Editor.class.getClassLoader(),
@@ -324,6 +1028,345 @@ public class ShellMindV42FixAuditTest {
             @Override public SharedPreferences getSharedPreferences(String name, int mode) { return sp; }
             @Override public String getPackageName() { return "io.github.shellmind"; }
         };
+    }
+
+    @Test
+    public void fuzzyOcrPinGuardBlocksDroppedCharPaymentPromptsWithoutFalsePositives() {
+        assertEquals("payment_blocked",
+                ShellMindAccessibilityService.classifyGuardState(false, "安全风控\n请输入支密码\n确认付款 299.00元"));
+        assertEquals("payment_blocked",
+                ShellMindAccessibilityService.classifyGuardState(false, "输入6位密码完成支付"));
+        assertEquals("payment_blocked",
+                ShellMindAccessibilityService.classifyGuardState(false, "订单金额 ¥199，请输入付密码"));
+        assertEquals("normal",
+                ShellMindAccessibilityService.classifyGuardState(false, "实验室核磁谱图核验\n菜鸟驿站 88-2-6619\n有机合成收率 92.5%"));
+        assertEquals("normal",
+                ShellMindAccessibilityService.classifyGuardState(false, "如何在论文里说明系统安全性与密码学哈希原理"));
+    }
+
+    // ==================== 战场 4 跨端修复回归单测（4 项闭环） ====================
+
+    // 17. 修复 1 (S4-05)：拔线断连/电脑停机彻底零假绿灯（全缓存清零 + 无 Wi-Fi 不幻变局域网直连 + UiSink.onDesktopConnectionLost）
+    @Test
+    public void battlefield4Fix1UnplugDisconnectClearsAllCachesAndZeroFakeGreen() throws Exception {
+        // 1) 断连状态同步纯函数必须全清零
+        MainActivity.ChannelSyncState off = MainActivity.reconcileChannelCacheAfterEngineDisconnect();
+        assertFalse(off.usbConnected);
+        assertFalse(off.desktopConnected);
+        assertFalse(off.remoteEngineOnline);
+
+        // 2) 当引擎全部通道不可达时，requestEngineJson 立即清 USB 缓存、置离线标志并将主机通道回落为 OFFLINE
+        File tmpDir = Files.createTempDirectory("sm_v42_b4_unplug").toFile();
+        try {
+            Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
+            int unusedPort;
+            try (ServerSocket ss = new ServerSocket(0)) {
+                unusedPort = ss.getLocalPort();
+            }
+            ExoHostProfileStore.HostProfile host = new ExoHostProfileStore.HostProfile(
+                    "usb-unplug-host",
+                    "实验室电脑",
+                    "http://127.0.0.1:" + unusedPort,
+                    Collections.emptyList(),
+                    Collections.emptyList(),
+                    "tok-test",
+                    "",
+                    "",
+                    "dsh",
+                    "DeepSeek Harness",
+                    ExoHostProfileStore.CHANNEL_USB,
+                    System.currentTimeMillis());
+            ExoHostProfileStore.upsertHost(ctx, host, true);
+            ExoRemoteClient.setLastKnownDesktopOfflineForTest(false);
+            ExoRemoteClient.testCellularOnlyOverride = true;
+            ExoRemoteClient.testDisableLocalhostDefaultPortsDiscovery = true;
+
+            ExoRemoteClient.EngineStatusResult st = ExoRemoteClient.fetchEngineStatus(ctx, host);
+            assertFalse("Unreachable USB host must fail status sync", st.ok);
+            assertFalse("USB cache must be cleared after failure", ExoRemoteClient.isUsbDirectDetected());
+            assertTrue("Desktop offline flag must be raised after failure", ExoRemoteClient.isLastKnownDesktopOffline());
+            ExoHostProfileStore.HostProfile after = ExoHostProfileStore.getActiveHost(ctx);
+            assertNotNull(after);
+            assertEquals("Host lastActiveChannel must fall back to OFFLINE",
+                    ExoHostProfileStore.CHANNEL_OFFLINE, after.lastActiveChannel);
+
+            // 3) 清零后在无 Wi-Fi + 本机模型已配置条件下，ConnectionStateEngine 必须诚实退回「随身助理」、零绿点
+            ConnectionStateEngine.Snapshot snapWithLocal = ConnectionStateEngine.evaluate(
+                    ConnectionStateEngine.RawInputs.builder()
+                            .wifiConnected(false)
+                            .hotspotActive(false)
+                            .usbTunnelReady(false)
+                            .desktopPaired(true)
+                            .desktopOnline(false)
+                            .remoteEngineOnline(false)
+                            .localModelConfigured(true)
+                            .build());
+            assertEquals("随身助理", snapWithLocal.topPillText);
+            assertEquals("", snapWithLocal.topPillDotColorHex);
+            assertEquals(ConnectionStateEngine.RouteTier.LOCAL_AI, snapWithLocal.activeRouteTier);
+            assertFalse(snapWithLocal.isEngineConnected());
+
+            // 4) 无本机模型时诚实退回「离线可用 · 点此连电脑」
+            ConnectionStateEngine.Snapshot snapBare = ConnectionStateEngine.evaluate(
+                    ConnectionStateEngine.RawInputs.builder()
+                            .wifiConnected(false)
+                            .usbTunnelReady(false)
+                            .desktopPaired(true)
+                            .desktopOnline(false)
+                            .localModelConfigured(false)
+                            .build());
+            assertEquals("离线可用 · 点此连电脑", snapBare.topPillText);
+            assertEquals("", snapBare.topPillDotColorHex);
+            assertEquals(ConnectionStateEngine.RouteTier.OFFLINE, snapBare.activeRouteTier);
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+
+        // 5) 源码接线验证：triggerSilentEngineStatusSyncOnResume 无论 lanCapableNow 真假均清零缓存；UiSink 具备 onDesktopConnectionLost
+        String mainSrc = readMainJava("MainActivity.java");
+        int syncStart = mainSrc.indexOf("private void triggerSilentEngineStatusSyncOnResume()");
+        int syncEnd = mainSrc.indexOf("private void applyEngineChannelSuccess(", syncStart);
+        assertTrue(syncStart > 0 && syncEnd > syncStart);
+        String syncBody = mainSrc.substring(syncStart, syncEnd);
+        assertTrue("triggerSilentEngineStatusSyncOnResume must call clearDesktopOnlineCacheAndRefreshUi on !st.ok",
+                syncBody.contains("clearDesktopOnlineCacheAndRefreshUi(\"resume_status_sync_failed\")"));
+        int clearIdx = syncBody.indexOf("clearDesktopOnlineCacheAndRefreshUi(\"resume_status_sync_failed\")");
+        int lanBranchIdx = syncBody.indexOf("if (lanCapableNow && activityVisible");
+        assertTrue("Cache clearing must execute unconditionally BEFORE lanCapableNow branch",
+                clearIdx > 0 && lanBranchIdx > clearIdx);
+
+        assertTrue("MainActivity must implement onDesktopConnectionLost",
+                mainSrc.contains("public void onDesktopConnectionLost(final String reason)"));
+        assertFalse("MainActivity must NOT resurrect dead desktop via stale hasRecentDesktopContact",
+                mainSrc.contains("localOrLanOnline = online || MobileCompanionServer.hasRecentDesktopContact"));
+
+        String coordSrc = readMainJava("CommandCoordinator.java");
+        assertTrue("CommandCoordinator.UiSink must declare onDesktopConnectionLost",
+                coordSrc.contains("default void onDesktopConnectionLost(String reason) {}"));
+        assertTrue("CommandCoordinator must call notifyDesktopConnectionLost when engine unreachable",
+                coordSrc.contains("notifyDesktopConnectionLost(app, activeEngineHost"));
+    }
+
+    // 18. 修复 2 (S4-02)：USB/LAN/远程所有电脑引擎回复统一渲染桌面成果卡与「电脑完成」+ 待拍板对话流留轻回执
+    @Test
+    public void battlefield4Fix2DesktopEngineActorTagAndApprovalReceipt() throws Exception {
+        // 1) USB / LAN（非加密）与远程加密直连均生成带明确桌面标识的来源标签
+        String usbTag = CommandCoordinator.formatDesktopEngineActorTag("DeepSeek Harness", "自动分派", false);
+        assertEquals("电脑 · DeepSeek Harness", usbTag);
+        String lanTag = CommandCoordinator.formatDesktopEngineActorTag("Antigravity", "自动分派", false);
+        assertEquals("电脑 · Antigravity", lanTag);
+        String e2eeTag = CommandCoordinator.formatDesktopEngineActorTag("DeepSeek Harness", "自动分派", true);
+        assertEquals("电脑 · DeepSeek Harness · 加密直连", e2eeTag);
+        String fallbackTag = CommandCoordinator.formatDesktopEngineActorTag("", "自动分派", false);
+        assertEquals("电脑 · 自动分派", fallbackTag);
+        String dedupTag = CommandCoordinator.formatDesktopEngineActorTag("电脑 · DeepSeek Harness", "自动分派", false);
+        assertEquals("电脑 · DeepSeek Harness", dedupTag);
+
+        // 2) 所有通道拼上 ShellMind · 前缀后，100% 被 MainActivity 识别为桌面成果卡且右上角为「电脑完成」
+        for (String tag : java.util.Arrays.asList(usbTag, lanTag, e2eeTag, fallbackTag, dedupTag)) {
+            String fullSender = "ShellMind · " + tag;
+            assertTrue("Must recognize desktop source: " + fullSender,
+                    MainActivity.isRemoteDesktopMessageSource(fullSender));
+            assertEquals("电脑完成", MainActivity.resolveResultCardMetaLabel(fullSender));
+        }
+
+        // 手机本机模型仍准确标识为「本机完成」
+        assertFalse(MainActivity.isRemoteDesktopMessageSource("ShellMind · local-mock-18088"));
+        assertEquals("本机完成", MainActivity.resolveResultCardMetaLabel("ShellMind · local-mock-18088"));
+
+        // 3) 待拍板卡片提交成功后生成清爽回执并写入时间线与对话流
+        ExoRemoteClient.EngineQuestion q = new ExoRemoteClient.EngineQuestion(
+                "q-merge-1", "是否合并 PR #42？", "测试已全绿", "DeepSeek Harness",
+                java.util.Arrays.asList("用方案 A 直接合并", "先人工复核"));
+        assertEquals("已拍板：用方案 A 直接合并",
+                MainActivity.formatEngineApprovalReceiptNote(q, "用方案 A 直接合并"));
+        assertEquals("已拍板：已确认", MainActivity.formatEngineApprovalReceiptNote(q, "   "));
+
+        String mainSrc = readMainJava("MainActivity.java");
+        int approveStart = mainSrc.indexOf("private void submitEngineQuestionChoiceAsync(");
+        int approveEnd = mainSrc.indexOf("static List<ExoRemoteClient.AgentHostInfo> buildDynamicHostSwitcherItems(", approveStart);
+        assertTrue(approveStart > 0 && approveEnd > approveStart);
+        String approveBody = mainSrc.substring(approveStart, approveEnd);
+        assertTrue(approveBody.contains("formatEngineApprovalReceiptNote(q, choice)"));
+        assertTrue(approveBody.contains("HarnessSessionStore.appendTimelineEvent("));
+        assertTrue(approveBody.contains("addSystemNote(receiptNote)"));
+
+        String coordSrc = readMainJava("CommandCoordinator.java");
+        assertTrue(coordSrc.contains("formatDesktopEngineActorTag(ecr.hostName, targetAgentName, ecr.encrypted)"));
+    }
+
+    // 19. 修复 3 (S4-05)：默认 auto 路由在电脑在线时优先走电脑、断线瞬间降级本机模型、后续离线直走本机不卡顿
+    @Test
+    public void battlefield4Fix3AutoRoutePrefersOnlineDesktopAndFastSkipsConfirmedOffline() throws Exception {
+        // 1) auto + 配了本机 Key + 电脑在线信号活跃 -> 优先走电脑
+        assertTrue("auto mode with active desktop signal must prefer desktop even when local apiKey is set",
+                CommandCoordinator.shouldTryDesktopRoute(
+                        false, false, true, true, "auto", false, true, true, false));
+
+        // 2) auto + 配了本机 Key + 尚未确认离线 -> 允许首次快速探测走电脑
+        assertTrue("auto mode with unconfirmed desktop state may try desktop first",
+                CommandCoordinator.shouldTryDesktopRoute(
+                        false, false, true, true, "auto", false, true, false, false));
+
+        // 3) auto + 配了本机 Key + 断连降级后电脑已确认离线且无新在线信号 -> 下一轮直接走本机不卡顿
+        assertFalse("auto mode must skip confirmed offline desktop when local apiKey is available",
+                CommandCoordinator.shouldTryDesktopRoute(
+                        false, false, true, true, "auto", false, true, false, true));
+
+        // 4) auto + 无本机 Key -> 即使此前离线仍尝试走电脑
+        assertTrue("auto mode without local apiKey still attempts desktop",
+                CommandCoordinator.shouldTryDesktopRoute(
+                        false, false, true, true, "auto", false, false, false, true));
+
+        // 5) local_only / 隐身 / 本轮绕过 / 开关关闭 / 无配置主机 -> 严格不走电脑
+        assertFalse(CommandCoordinator.shouldTryDesktopRoute(
+                false, false, true, true, "local_only", false, true, true, false));
+        assertFalse(CommandCoordinator.shouldTryDesktopRoute(
+                false, true, true, true, "auto", false, false, true, false));
+        assertFalse(CommandCoordinator.shouldTryDesktopRoute(
+                true, false, true, true, "prefer_exo", true, false, true, false));
+        assertFalse(CommandCoordinator.shouldTryDesktopRoute(
+                false, false, false, true, "prefer_exo", false, false, true, false));
+        assertFalse(CommandCoordinator.shouldTryDesktopRoute(
+                false, false, true, false, "auto", false, false, false, false));
+
+        // 6) prefer_exo / 强制升维 -> 始终走电脑
+        assertTrue(CommandCoordinator.shouldTryDesktopRoute(
+                false, false, true, true, "prefer_exo", false, true, false, true));
+        assertTrue(CommandCoordinator.shouldTryDesktopRoute(
+                false, false, true, true, "local_only", true, true, false, true));
+
+        // 7) 降级文案与实时清绿灯通知源码接线
+        String coordSrc = readMainJava("CommandCoordinator.java");
+        assertTrue(coordSrc.contains("电脑当前未连上，已自动改用手机本机模型处理。"));
+        assertTrue(coordSrc.contains("shouldTryDesktopRoute("));
+    }
+
+    // 20. 修复 4 (S4-04)：MobileCompanionServer POST /mcp 兼容 mobile_bg_* 全量别名与 mobile_status
+    @Test
+    public void battlefield4Fix4McpSupportsMobileBgAliasesAndMobileStatus() throws Exception {
+        // 1) 静态路由表全覆盖：9 个标准工具名 + 9 个 mobile_bg_* 别名 + mobile_status
+        String[][] pairs = {
+                {"mobile_open", "bg_open"}, {"mobile_bg_open", "bg_open"},
+                {"mobile_snapshot", "bg_snapshot"}, {"mobile_bg_snapshot", "bg_snapshot"},
+                {"mobile_close", "bg_close"}, {"mobile_bg_close", "bg_close"},
+                {"mobile_act", "bg_act_batch"}, {"mobile_bg_act", "bg_act_batch"},
+                {"mobile_scroll_collect", "bg_scroll_collect"}, {"mobile_bg_scroll_collect", "bg_scroll_collect"},
+                {"mobile_search", "bg_search"}, {"mobile_bg_search", "bg_search"},
+                {"mobile_recipe", "bg_recipe"}, {"mobile_bg_recipe", "bg_recipe"},
+                {"mobile_handoff", "bg_handoff_human"}, {"mobile_bg_handoff", "bg_handoff_human"},
+                {"mobile_catalog", "bg_catalog"}, {"mobile_bg_catalog", "bg_catalog"},
+                {"mobile_status", "mobile_status"}, {"mobile_bg_status", "mobile_status"}
+        };
+        for (String[] p : pairs) {
+            assertEquals("Alias routing mismatch for " + p[0],
+                    p[1], MobileCompanionServer.mapMcpToolToMobileOp(p[0]));
+        }
+        assertEquals("", MobileCompanionServer.mapMcpToolToMobileOp("nonexistent_tool"));
+
+        // 2) 真实 HTTP POST /mcp 端到端实测（mobile_status + mobile_bg_open + mobile_bg_snapshot）
+        final AtomicReference<String> lastOp = new AtomicReference<>("");
+        final String testToken = "mcp-audit-token-42";
+        MobileCompanionServer.ConfigBridge bridge = new MobileCompanionServer.ConfigBridge() {
+            @Override public String getPairCode() { return "654321"; }
+            @Override public String getHubToken() { return testToken; }
+            @Override public void savePairing(String hubUrl, String hubToken, String desktopName) {}
+            @Override public String getDeviceId() { return "emu-5554-test"; }
+            @Override public String getDeviceName() { return "Pixel_Test_Device"; }
+            @Override public JSONArray getCapabilities() {
+                return new JSONArray().put("virtual_display").put("mcp_streamable_http");
+            }
+            @Override public boolean isVirtualDisplayReady() { return true; }
+            @Override public JSONObject executeMobileOp(String op, JSONObject params) {
+                lastOp.set(op);
+                try {
+                    return new JSONObject().put("ok", true).put("op", op);
+                } catch (Throwable t) {
+                    return new JSONObject();
+                }
+            }
+        };
+
+        MobileCompanionServer server = new MobileCompanionServer(0, false, bridge);
+        try {
+            server.start();
+            int port = server.getPort();
+            assertTrue(port > 0);
+
+            // 2a. POST /mcp tools/call mobile_status -> isError: false + 合法设备与副屏状态 JSON
+            String statusBody = new JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", 101)
+                    .put("method", "tools/call")
+                    .put("params", new JSONObject()
+                            .put("name", "mobile_status")
+                            .put("arguments", new JSONObject()))
+                    .toString();
+            JSONObject statusResp = postMcpJson("127.0.0.1", port, testToken, statusBody);
+            JSONObject statusResult = statusResp.getJSONObject("result");
+            assertFalse("mobile_status must return isError=false", statusResult.getBoolean("isError"));
+            String statusText = statusResult.getJSONArray("content").getJSONObject(0).getString("text");
+            JSONObject statusJson = new JSONObject(statusText);
+            assertTrue(statusJson.getBoolean("ok"));
+            assertEquals("shellmind-mobile", statusJson.getString("service"));
+            assertEquals("emu-5554-test", statusJson.getString("deviceId"));
+            assertEquals("Pixel_Test_Device", statusJson.getString("deviceName"));
+            assertTrue(statusJson.getBoolean("virtualDisplayReady"));
+            assertTrue(statusJson.getBoolean("bgDisplayReady"));
+            assertTrue(statusJson.getBoolean("paired"));
+
+            // 2b. POST /mcp tools/call mobile_bg_open -> 无损路由至 bg_open
+            String bgOpenBody = new JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", 102)
+                    .put("method", "tools/call")
+                    .put("params", new JSONObject()
+                            .put("name", "mobile_bg_open")
+                            .put("arguments", new JSONObject().put("app", "设置")))
+                    .toString();
+            JSONObject bgOpenResp = postMcpJson("127.0.0.1", port, testToken, bgOpenBody);
+            assertFalse(bgOpenResp.getJSONObject("result").getBoolean("isError"));
+            assertEquals("bg_open", lastOp.get());
+
+            // 2c. POST /mcp tools/call mobile_bg_close -> 无损路由至 bg_close
+            String bgCloseBody = new JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", 103)
+                    .put("method", "tools/call")
+                    .put("params", new JSONObject()
+                            .put("name", "mobile_bg_close")
+                            .put("arguments", new JSONObject()))
+                    .toString();
+            JSONObject bgCloseResp = postMcpJson("127.0.0.1", port, testToken, bgCloseBody);
+            assertFalse(bgCloseResp.getJSONObject("result").getBoolean("isError"));
+            assertEquals("bg_close", lastOp.get());
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static JSONObject postMcpJson(String host, int port, String token, String body) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                new java.net.URL("http://" + host + ":" + port + "/mcp").openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(3000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Authorization", "Bearer " + token);
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(payload);
+        }
+        int code = conn.getResponseCode();
+        assertEquals("POST /mcp HTTP status must be 200", 200, code);
+        InputStream is = conn.getInputStream();
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+        conn.disconnect();
+        return new JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
     }
 
     private static void deleteRecursively(File f) {

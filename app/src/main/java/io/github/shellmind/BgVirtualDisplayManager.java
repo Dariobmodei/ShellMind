@@ -219,14 +219,15 @@ public class BgVirtualDisplayManager {
                 }
             } catch (Throwable ignored) {}
         }
-        try {
-            String dump = PrivilegeExecutor.execute(
-                    mode, "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\"");
-            String topPkg = parseForegroundPackageFromDumpsys(dump);
-            if (pkg.equals(topPkg)) {
-                return true;
-            }
-        } catch (Throwable ignored) {}
+        if (mode == PrivilegeExecutor.Mode.SHIZUKU || mode == PrivilegeExecutor.Mode.ROOT) {
+            try {
+                String dump = PrivilegeExecutor.execute(mode, "dumpsys activity activities");
+                String topPkg = parseForegroundPackageFromDumpsys(dump);
+                if (pkg.equals(topPkg)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
         return false;
     }
 
@@ -1770,10 +1771,9 @@ public class BgVirtualDisplayManager {
                 }
             } catch (Throwable ignored) {}
         }
-        if (activeDid > 0) {
+        if (activeDid > 0 && (mode == PrivilegeExecutor.Mode.SHIZUKU || mode == PrivilegeExecutor.Mode.ROOT)) {
             try {
-                String dump = PrivilegeExecutor.execute(
-                        mode, "dumpsys activity activities | grep -E \"Display #|mResumedActivity|topResumedActivity|mFocusedApp\"");
+                String dump = PrivilegeExecutor.execute(mode, "dumpsys activity activities");
                 String parsed = parseDisplayTopPackageFromDumpsys(dump, activeDid);
                 if (!parsed.isEmpty()) return parsed;
             } catch (Throwable ignored) {}

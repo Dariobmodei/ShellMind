@@ -1,9 +1,10 @@
 package io.github.shellmind;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
-import android.util.Log;
 import android.widget.Toast;
 
 /**
@@ -13,20 +14,45 @@ import android.widget.Toast;
  */
 public class VoiceTriggerActivity extends Activity {
 
-    private static final String TAG = "ShellMindDiag";
+    private static final int REQ_OVERLAY_RECORD_AUDIO = 4109;
+    private boolean awaitingPermissionResult = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         handleTriggerIntent(getIntent());
-        finish();
-        overridePendingTransition(0, 0);
+        if (!awaitingPermissionResult) {
+            finish();
+            overridePendingTransition(0, 0);
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleTriggerIntent(intent);
+        if (!awaitingPermissionResult) {
+            finish();
+            overridePendingTransition(0, 0);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        awaitingPermissionResult = false;
+        if (requestCode == REQ_OVERLAY_RECORD_AUDIO) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted && !AutoStealthGuard.isTrueStealthActive(getApplicationContext())) {
+                HudForegroundService.ensureStarted(getApplicationContext(), true);
+                OverlayHudManager.showInspector(this, true);
+            } else if (!granted) {
+                Toast.makeText(getApplicationContext(),
+                        "尚未授予麦克风权限，可先用右上角「⌨ 键盘」文字输入",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
         finish();
         overridePendingTransition(0, 0);
     }
@@ -35,11 +61,22 @@ public class VoiceTriggerActivity extends Activity {
         String action = intent != null ? intent.getAction() : "";
         if ("io.github.shellmind.ACTION_CLEAN_SHIELD".equals(action)) {
             boolean forceFull = intent.getBooleanExtra("force_full", false);
-            String msg = PrivilegeSeedManager.enterCleanShieldMode(this, forceFull);
-            boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
-            String title = failed ? "防检测隐身未开启" : "防检测隐身模式";
-            OverlayHudManager.updateStatus(this, title, msg);
-            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+            AutoStealthGuard.StealthToggleResult res =
+                    AutoStealthGuard.toggleTrueStealth(getApplicationContext(), forceFull);
+            if (res.stealthActive || AutoStealthGuard.isTrueStealthActive(getApplicationContext())) {
+                OverlayHudManager.dismissAll(getApplicationContext());
+            } else {
+                OverlayHudManager.updateStatus(this, res.title, res.message);
+            }
+            Toast.makeText(getApplicationContext(), res.message, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (AutoStealthGuard.isTrueStealthActive(getApplicationContext())) {
+            OverlayHudManager.dismissAll(getApplicationContext());
+            Toast.makeText(getApplicationContext(),
+                    "当前处于真隐身模式，悬浮窗已隐藏；退出隐身后即可恢复使用",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -52,6 +89,14 @@ public class VoiceTriggerActivity extends Activity {
             } else {
                 OverlayHudManager.toggleHud(this);
             }
+            return;
+        }
+
+        boolean requestMicIfMissing = intent != null && intent.getBooleanExtra("request_mic_if_missing", false);
+        if (requestMicIfMissing
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            awaitingPermissionResult = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_OVERLAY_RECORD_AUDIO);
             return;
         }
 

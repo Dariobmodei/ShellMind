@@ -98,8 +98,8 @@ public class FastNluEngine {
             {"ACT_OFF", "关闭", "关掉", "关上", "停用", "退出", "取消", "解除"},
             {"UNDO", "撤回", "撤销", "恢复刚才", "取消刚才", "回滚", "undo"},
             {"DOCTOR", "体检", "自检", "一键体检", "6缝体检", "健康检查", "doctor"},
-            {"SHIELD", "防检测", "隐身模式", "防检测隐身", "隐藏模式", "游戏隐藏", "素机净空", "净空护盾", "游戏护盾", "素机模式", "防风控净空"},
-            {"RESTORE_DEV", "恢复开发者", "找回开发者", "开启开发者", "打开开发者", "恢复调试", "恢复usb调试", "开启usb调试", "打开usb调试", "退出隐身"},
+            {"SHIELD", "防检测", "隐身模式", "防检测隐身", "隐藏模式", "游戏隐藏", "素机净空", "净空护盾", "游戏护盾", "素机模式", "防风控净空", "隐身", "开启隐身", "进入隐身", "一键隐身", "打开隐身"},
+            {"RESTORE_DEV", "恢复开发者", "找回开发者", "开启开发者", "打开开发者", "恢复调试", "恢复usb调试", "开启usb调试", "打开usb调试", "退出隐身", "关闭隐身", "取消隐身", "解除隐身"},
             {"TORCH", "手电筒", "闪光灯", "手电"},
             {"BRIGHTNESS", "亮度", "屏幕亮度", "调亮", "调暗", "亮一点", "暗一点"},
             {"VOLUME", "音量", "声音", "媒体音量", "静音", "大声点", "小声点", "mute", "unmute", "silent"},
@@ -113,13 +113,24 @@ public class FastNluEngine {
     };
 
     private static final Pattern QUICK_POCKET_NOTE_PATTERN = Pattern.compile(
-            "^(?:请)?(?:帮我)?(?:记个取件码|记住取件码|记一下取件码|记取件码|记个待办|记一下待办|记待办|记个备忘|记一下备忘|记入跑腿账本|记进临时备忘|记入临时备忘|记进随手暂存|记入随手暂存|记一下|记个|备忘录|备忘)[：:，,\\s]*(.+)$"
+            "^(?:请)?(?:帮我)?(?:记个取件码|记一个取件码|记一条取件码|记住取件码|记一下取件码|记取件码|存个取件码|存一下取件码|记个待办|记一下待办|记待办|记个备忘|记一下备忘|记入跑腿账本|记进临时备忘|记入临时备忘|记进随手暂存|记入随手暂存|记一下|记个|备忘录|备忘)[：:，,\\s]*(.+)$"
+    );
+
+    private static final Pattern INLINE_POCKET_PREFIX_REPEAT_PATTERN = Pattern.compile(
+            "^(.+?)\\s*(?:请)?(?:帮我)?(?:记个取件码|记一个取件码|记一条取件码|记住取件码|记一下取件码|记取件码|存个取件码|存一下取件码|记个待办|记一下待办|记待办|记个备忘|记一下备忘|记一下|记个)[：:，,\\s]+(.+)$"
     );
 
     enum PocketQueryKind {
         NONE,
         PICKUP_CODE,
         ALL_POCKET
+    }
+
+    enum StealthCommandKind {
+        NONE,
+        ENTER,
+        ENTER_FORCE_FULL,
+        EXIT
     }
 
     private static final Pattern PICKUP_CODE_ITEM_PATTERN = Pattern.compile(
@@ -209,13 +220,39 @@ public class FastNluEngine {
         return false;
     }
 
+    static String collapseAdjacentDuplicate(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() < 4) return s;
+        // 精确无分隔连续双拼（如 "ABCABC"）
+        if (s.length() % 2 == 0) {
+            int half = s.length() / 2;
+            String left = s.substring(0, half).trim();
+            String right = s.substring(half).trim();
+            if (!left.isEmpty() && left.equalsIgnoreCase(right)) {
+                return left;
+            }
+        }
+        // 带空格或标点分隔的连续双拼（如 "菜鸟驿站 12-3-4567 菜鸟驿站 12-3-4567"）
+        int len = s.length();
+        for (int split = Math.max(2, len / 2 - 2); split <= Math.min(len - 2, len / 2 + 2); split++) {
+            String left = s.substring(0, split).replaceAll("[，,、；;：:\\s]+$", "").trim();
+            String right = s.substring(split).replaceAll("^[，,、；;：:\\s]+", "").trim();
+            if (left.length() >= 3 && left.equalsIgnoreCase(right)) {
+                return left;
+            }
+        }
+        return s;
+    }
+
     /**
-     * 识别明确本地速记/取件码请求并提取纯净正文（零网络、零 API 密钥直通「随手暂存」）。
+     * 识别明确本地速记/取件码请求并提取纯净正文（零网络、零 API 密钥直通「临时备忘」）。
+     * 自动清理重复粘贴或原句叠加（如 "菜鸟驿站 12-3-4567帮我记个取件码 菜鸟驿站 12-3-4567" -> "菜鸟驿站 12-3-4567"）。
      * 返回 null 表示非明确本地速记请求。
      */
     static String extractQuickPocketNoteBody(String rawText) {
         if (rawText == null) return null;
-        String text = rawText.trim();
+        String text = collapseAdjacentDuplicate(rawText.trim());
         if (text.isEmpty() || text.length() > 240) return null;
         if (isLongTermPreferenceStatement(text)) return null;
         // 排除“怎么记取件码？”这类说明询问
@@ -229,7 +266,89 @@ public class FastNluEngine {
                 || body.startsWith("为什么") || body.startsWith("在哪"))) {
             return null;
         }
-        return body;
+        // 若正文中混入原句二次拼接（例如 "菜鸟驿站 12-3-4567帮我记个取件码 菜鸟驿站 12-3-4567"），提取单份纯净正文
+        Matcher dupM = INLINE_POCKET_PREFIX_REPEAT_PATTERN.matcher(body);
+        if (dupM.matches()) {
+            String first = dupM.group(1) != null ? dupM.group(1).trim() : "";
+            String second = dupM.group(2) != null ? dupM.group(2).trim() : "";
+            if (!first.isEmpty() && !second.isEmpty()) {
+                if (first.equalsIgnoreCase(second) || second.contains(first)) {
+                    body = second;
+                } else if (first.contains(second)) {
+                    body = first;
+                }
+            }
+        }
+        body = collapseAdjacentDuplicate(body);
+        return body.isEmpty() ? null : body;
+    }
+
+    /**
+     * 离线自然口语隐身开关意图识别（零网络、零密钥、零 WRITE_SECURE_SETTINGS 亦可完成 1 级真隐身进退）：
+     * - 命中「隐身」「开启隐身」「进入隐身」「一键隐身」「打开隐身」等 -> ENTER / ENTER_FORCE_FULL
+     * - 命中「退出隐身」「关闭隐身」「恢复开发者」「取消隐身」等 -> EXIT
+     * - 排除知识提问与明确要求显示/收起功能卡片或场景卡片的句子（如「我要进银行打开隐身」「把隐身和远程摆出来」）
+     */
+    static StealthCommandKind matchOfflineStealthCommand(String rawText) {
+        if (rawText == null) return StealthCommandKind.NONE;
+        String text = rawText.trim();
+        if (text.isEmpty() || text.length() > 22) return StealthCommandKind.NONE;
+        if (text.contains("?") || text.contains("？")) return StealthCommandKind.NONE;
+        String clean = text.replaceAll("[。！!，,、\\s]+$", "");
+        if (clean.isEmpty()) return StealthCommandKind.NONE;
+        if (clean.contains("怎么") || clean.contains("如何") || clean.contains("为什么")
+                || clean.contains("原理") || clean.contains("是什么") || clean.contains("教程")
+                || clean.contains("区别") || clean.contains("能不能") || clean.contains("吗") || clean.contains("呢")) {
+            return StealthCommandKind.NONE;
+        }
+        // 放行明确请求“功能卡片/面板/银行或游戏场景装配”的句子给 DynamicSurfaceAssembler
+        if (clean.contains("卡片") || clean.contains("面板") || clean.contains("模块") || clean.contains("装配")
+                || clean.contains("摆出来") || clean.contains("装出来") || clean.contains("放出来")
+                || clean.contains("挂出来") || clean.contains("调出来") || clean.contains("收起")
+                || clean.contains("远程") || clean.contains("银行") || clean.contains("转账")
+                || clean.contains("打游戏") || clean.contains("玩游戏") || clean.contains("进游戏")) {
+            return StealthCommandKind.NONE;
+        }
+
+        String compact = clean.toLowerCase(Locale.ROOT).replace(" ", "")
+                .replaceFirst("^(?:请帮我|帮我|请给我|给我|请你|请|立刻|马上|立即|一键)", "");
+
+        // 退出隐身 / 恢复开发者
+        if (compact.equals("退出隐身") || compact.equals("退出隐身模式")
+                || compact.equals("关闭隐身") || compact.equals("关闭隐身模式")
+                || compact.equals("关掉隐身") || compact.equals("关掉隐身模式")
+                || compact.equals("取消隐身") || compact.equals("取消隐身模式")
+                || compact.equals("解除隐身") || compact.equals("解除隐身模式")
+                || compact.equals("停用隐身") || compact.equals("停用隐身模式")
+                || compact.equals("退出真隐身") || compact.equals("关闭真隐身") || compact.equals("取消真隐身")
+                || compact.equals("退出防检测") || compact.equals("关闭防检测")
+                || compact.equals("退出防检测隐身") || compact.equals("关闭防检测隐身")
+                || compact.equals("退出防检测隐身模式") || compact.equals("关闭防检测隐身模式")
+                || compact.equals("恢复开发者") || compact.equals("恢复开发者选项") || compact.equals("找回开发者")
+                || compact.equals("开启开发者") || compact.equals("打开开发者")
+                || compact.equals("恢复调试") || compact.equals("恢复usb调试")
+                || compact.equals("开启usb调试") || compact.equals("打开usb调试")) {
+            return StealthCommandKind.EXIT;
+        }
+
+        // 进入真隐身
+        boolean forceFull = clean.contains("彻底") || clean.contains("强制") || clean.contains("全关");
+        String enterCore = compact.replaceFirst("^(?:彻底|强制|全关)", "");
+        if (enterCore.equals("隐身") || enterCore.equals("真隐身")
+                || enterCore.equals("开启隐身") || enterCore.equals("进入隐身")
+                || enterCore.equals("打开隐身") || enterCore.equals("启动隐身")
+                || enterCore.equals("开启真隐身") || enterCore.equals("进入真隐身") || enterCore.equals("打开真隐身")
+                || enterCore.equals("隐身模式") || enterCore.equals("开启隐身模式")
+                || enterCore.equals("进入隐身模式") || enterCore.equals("打开隐身模式")
+                || enterCore.equals("防检测") || enterCore.equals("防检测隐身") || enterCore.equals("防检测隐身模式")
+                || enterCore.equals("开启防检测") || enterCore.equals("开启防检测隐身") || enterCore.equals("开启防检测隐身模式")
+                || enterCore.equals("进入防检测隐身") || enterCore.equals("进入防检测隐身模式")
+                || enterCore.equals("隐藏模式") || enterCore.equals("游戏隐藏")
+                || enterCore.equals("素机净空") || enterCore.equals("净空护盾")
+                || enterCore.equals("游戏护盾") || enterCore.equals("素机模式") || enterCore.equals("防风控净空")) {
+            return forceFull ? StealthCommandKind.ENTER_FORCE_FULL : StealthCommandKind.ENTER;
+        }
+        return StealthCommandKind.NONE;
     }
 
     /**
@@ -247,17 +366,25 @@ public class FastNluEngine {
                 || clean.contains("教程") || clean.contains("原理")) {
             return PocketQueryKind.NONE;
         }
-        if (clean.startsWith("帮我记") || clean.startsWith("记个") || clean.startsWith("记住")
-                || clean.startsWith("记一下") || clean.startsWith("记取件码")) {
+        if (clean.matches("^(?:请)?(?:帮我)?(?:记个|记一个|记一条|记住|记一下|记取件码|存个|存一下|存下|记录|添加|新增).*")) {
             return PocketQueryKind.NONE;
         }
 
-        // 1. 取件码查询
-        if (clean.equals("取件码") || clean.equals("快递码") || clean.equals("驿站取件码")
-                || clean.equals("快递取件码") || clean.equals("我的取件码")
-                || clean.matches("^(?:请)?(?:帮我)?(?:查一下|查查|查询|查|看看|看下|看一下|找一下|找找|列出|翻一下|给我看)?(?:我的|刚才的|最近的|今天)?(?:快递|驿站)?(?:取件码|快递码)(?:是多少|是什么|有几个|有哪些|在哪|呢|呀|啊)?$")
-                || clean.matches("^(?:我的|刚才的|今天|最近)?(?:快递|驿站)?(?:取件码|快递码)(?:是多少|是什么|有几个|有哪些|在哪|来着|呢|呀|啊)?$")) {
-            return PocketQueryKind.PICKUP_CODE;
+        // 1. 取件码 / 快递码自然口语查询（优先于问号拦截与无 AI 兜底，直接命中本地 PocketLedger）
+        if (clean.contains("取件码") || clean.contains("快递码")) {
+            boolean isFeatureSettingOrEdit = clean.contains("自动收") || clean.contains("开启")
+                    || clean.contains("打开") || clean.contains("关闭") || clean.contains("设置")
+                    || clean.contains("权限") || clean.contains("通知") || clean.contains("卡片")
+                    || clean.contains("删") || clean.contains("清空") || clean.contains("划掉")
+                    || clean.contains("标完成") || clean.contains("已完成");
+            if (!isFeatureSettingOrEdit) {
+                boolean hasQueryCue = clean.equals("取件码") || clean.equals("快递码")
+                        || clean.equals("驿站取件码") || clean.equals("快递取件码") || clean.equals("我的取件码")
+                        || clean.matches(".*(?:查|看|找|列出|翻|显示|告诉|报一下|念一下|说一下|什么|啥|多少|几|哪|有没有|还有|来着|刚才|刚刚|之前|前面|最近|今天|记了|记的|记下|存了|存的|我的).*");
+                if (hasQueryCue) {
+                    return PocketQueryKind.PICKUP_CODE;
+                }
+            }
         }
 
         // 2. 临时备忘 / 随手暂存 / 刚才记了什么 / 待办与备忘查询
@@ -339,17 +466,9 @@ public class FastNluEngine {
             JSONObject it = items.get(i);
             String topic = it.optString("topic", "").trim();
             String note = it.optString("note", "").trim();
-            sb.append(i + 1).append(". ");
-            if (!topic.isEmpty() && !note.isEmpty() && !note.equals(topic)) {
-                if (note.startsWith(topic)) {
-                    sb.append(note);
-                } else {
-                    sb.append(topic).append("：").append(note);
-                }
-            } else {
-                sb.append(!note.isEmpty() ? note : topic);
-            }
-            sb.append('\n');
+            sb.append(i + 1).append(". ")
+                    .append(DualMemoryVault.formatPocketDisplayLine(topic, note, "："))
+                    .append('\n');
         }
     }
 
@@ -737,6 +856,21 @@ public class FastNluEngine {
             } catch (Throwable ignored) {}
         }
 
+        // 0.12 离线自然口语隐身开关（零网络、零密钥、无 WRITE_SECURE_SETTINGS 亦可完整进退 1 级真隐身）
+        StealthCommandKind stealthCmd = matchOfflineStealthCommand(text);
+        if (stealthCmd == StealthCommandKind.EXIT) {
+            String msg = AutoStealthGuard.exitTrueStealth(ctx);
+            boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
+            String badge = failed ? "未能恢复调试开关" : "已退出防检测隐身模式";
+            return done(t0, badge, msg);
+        }
+        if (stealthCmd == StealthCommandKind.ENTER || stealthCmd == StealthCommandKind.ENTER_FORCE_FULL) {
+            String msg = AutoStealthGuard.enterTrueStealth(ctx, stealthCmd == StealthCommandKind.ENTER_FORCE_FULL);
+            boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
+            String badge = failed ? "未能开启防检测隐身" : "已进入防检测隐身模式";
+            return done(t0, badge, msg);
+        }
+
         // 0.15 离线自然语言按需显示功能卡片与「功能面板」直达（零网络、零密钥即刻触发；含内容查询词时防误伤放行给 AI）
         DynamicSurfaceAssembler.LocalSurfaceIntent surfaceIntent =
                 DynamicSurfaceAssembler.isContentQuerySentence(text)
@@ -846,16 +980,17 @@ public class FastNluEngine {
                 return done(t0, "设备体检 " + rep.passCount + "/6", rep.toMarkdown());
             }
 
-            // 3. 防检测隐身模式
+            // 3. 防检测隐身模式（统一走 AutoStealthGuard 1 级真隐身与无损恢复，零 WRITE_SECURE_SETTINGS 亦可生效）
             if (tags.contains("RESTORE_DEV") || (tags.contains("SHIELD") && wantOff)) {
-                String msg = PrivilegeSeedManager.exitCleanShieldMode(ctx, true);
-                boolean failed = msg.startsWith("❌") || msg.contains("未能");
+                String msg = AutoStealthGuard.exitTrueStealth(ctx);
+                boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
                 String badge = failed ? "未能恢复调试开关" : "已退出防检测隐身模式";
                 return done(t0, badge, msg);
             }
             if (tags.contains("SHIELD")) {
-                String msg = PrivilegeSeedManager.enterCleanShieldMode(ctx, false);
-                boolean failed = msg.startsWith("❌") || msg.contains("未能");
+                boolean forceFull = text.contains("彻底") || text.contains("强制") || text.contains("全关");
+                String msg = AutoStealthGuard.enterTrueStealth(ctx, forceFull);
+                boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
                 String badge = failed ? "未能开启防检测隐身" : "已进入防检测隐身模式";
                 return done(t0, badge, msg);
             }

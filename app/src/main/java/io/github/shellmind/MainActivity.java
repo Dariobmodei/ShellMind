@@ -146,6 +146,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private Runnable wirelessPairWizardRefreshAction;
     private java.lang.ref.WeakReference<AlertDialog> organDeckDialogRef;
     private Runnable organDeckDialogRefreshAction;
+    private java.lang.ref.WeakReference<AlertDialog> activeSettingsDialogRef;
     private java.lang.ref.WeakReference<AlertDialog> activePairConnectDialogRef;
     private boolean pairConnectDialogShouldReopenOnResume = false;
     private boolean pairConnectDialogReplacing = false;
@@ -234,6 +235,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private String activeAssetFilter = "all";
     private final List<String> auditLogs = Collections.synchronizedList(new ArrayList<>());
     private final List<CountDownLatch> pendingLatches = new CopyOnWriteArrayList<>();
+    private final DualMemoryVault.VaultChangeListener vaultChangeListener = scope -> scheduleLiveVaultDeckRefresh();
+    private final Runnable liveVaultDeckRefreshRunnable = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        renderAssembledDeck(Collections.emptySet());
+        refreshDrawerData();
+        refreshOrganDeckDialogIfShowing();
+        if (isModulePaneVisible() && "memory".equals(activeSideTab)) {
+            renderActiveTabPanel();
+        }
+    };
     private final List<String> spinnerModelItems = new ArrayList<>();
     private final List<String> spinnerDisplayLabels = new ArrayList<>();
     private volatile String pendingImageJpegB64 = null;
@@ -270,6 +281,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private long lastRenderedLastEventTs = -1L;
     private String lastRenderedStatus = null;
     private String lastTrackedUserPrompt = "";
+    private final java.util.concurrent.atomic.AtomicReference<String> pendingBgRetryPrompt =
+            new java.util.concurrent.atomic.AtomicReference<>("");
     private String pendingHandoffResumePrompt = "";
     private String lastFailedPhotoWakePrompt = "";
     private String lastFailedPhotoWakeError = "";
@@ -290,12 +303,46 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         runOnUiThread(this::onPrivilegeHubStateChangedUi);
     };
 
+    static String consumePendingBgRetryPrompt(
+            java.util.concurrent.atomic.AtomicReference<String> pendingRef,
+            boolean bgDisplayReady,
+            boolean busyRunning
+    ) {
+        if (pendingRef == null || !bgDisplayReady || busyRunning) return "";
+        String current = pendingRef.get();
+        if (current == null || current.trim().isEmpty()) return "";
+        if (pendingRef.compareAndSet(current, "")) {
+            return current.trim();
+        }
+        return "";
+    }
+
+    private boolean maybeResumePendingBgRetryTaskIfReady(boolean forceReadyHint) {
+        if (isFinishing() || isDestroyed()) return false;
+        String current = pendingBgRetryPrompt.get();
+        if (current == null || current.trim().isEmpty()) return false;
+        boolean ready = forceReadyHint
+                || captureCurrentConnectionSnapshot().bgDisplayReady
+                || BgBrowserRelayController.isBgDisplayReady(getApplicationContext());
+        String retry = consumePendingBgRetryPrompt(
+                pendingBgRetryPrompt, ready, busy || CommandCoordinator.isAgentLoopRunning());
+        if (retry.isEmpty()) return false;
+        if (!"chat".equals(activeTab)) {
+            switchTab("chat");
+        }
+        addSystemNote("后台副屏已就绪，正在自动续跑刚才的任务：" + retry);
+        toast("后台副屏已就绪，正在自动续跑刚才的任务");
+        CommandCoordinator.dispatchMultimodalAsync(this, retry, null, null, false);
+        return true;
+    }
+
     private void onPrivilegeHubStateChangedUi() {
         if (isFinishing() || isDestroyed()) return;
         updateTopConnectionPill();
         renderAssembledDeck(Collections.emptySet());
         refreshOrganDeckDialogIfShowing();
         refreshWirelessPairWizardIfShowing();
+        maybeResumePendingBgRetryTaskIfReady(false);
     }
 
     @Override
@@ -305,6 +352,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
         PrivilegeExecutor.init(this);
         CommandCoordinator.attachSink(this);
+        DualMemoryVault.addChangeListener(vaultChangeListener);
 
         try {
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
@@ -418,7 +466,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             });
         }
 
-        desktopConnectedCached = ConfigManager.isExoPaired(this);
+        desktopConnectedCached = false;
         applyTheme();
         updateTopConnectionPill();
         applyResponsiveLayoutChrome();
@@ -472,7 +520,18 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             if ("tab_exo".equals(tab)) {
                 tab = "exo";
             }
-            if (tab != null && !tab.isEmpty()) {
+            if ("doctor".equalsIgnoreCase(tab)) {
+                Runnable openHealth = () -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        showDeviceHealthDialog();
+                    }
+                };
+                if (rootContainer != null) {
+                    rootContainer.post(openHealth);
+                } else {
+                    openHealth.run();
+                }
+            } else if (tab != null && !tab.isEmpty()) {
                 switchTab(tab);
             }
         }
@@ -817,6 +876,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     @Override
+    public void onOpenDeviceHealthRequested() {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showDeviceHealthDialog();
+        });
+    }
+
+    @Override
     public void onWorkspaceLayoutUpdated(WorkspaceLayoutConfig cfg, String highlightModuleId, String actionNote) {
         applyWorkspaceLayoutFromAi(cfg, highlightModuleId, actionNote);
     }
@@ -829,7 +896,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     protected void onResume() {
         super.onResume();
-        OverlayHudManager.collapseToCapsuleIfExpanded(this);
+        if (AutoStealthGuard.isTrueStealthActive(this)) {
+            OverlayHudManager.dismissAll(this);
+        }
         activityVisible = true;
         sActivityVisible = true;
         updateChatForegroundVisible();
@@ -882,6 +951,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         refreshWirelessPairWizardIfShowing();
         refreshOrganDeckDialogIfShowing();
         refreshPairConnectDialogIfNeeded(true);
+        maybeResumePendingBgRetryTaskIfReady(false);
         if (isModulePaneVisible()) {
             renderActiveTabPanel();
         }
@@ -916,6 +986,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         updateChatForegroundVisible();
         cancelActivePairApprovalPoll();
         compactProgressHandler.removeCallbacks(resumeEngineStatusSyncRunnable);
+        compactProgressHandler.removeCallbacks(liveVaultDeckRefreshRunnable);
         stopCompactProgressTicker();
         if (rootContainer != null) rootContainer.removeCallbacks(viewportRelayoutRunnable);
         ModuleCraneAnimator.cancelAndReset(layoutTabPanel);
@@ -925,6 +996,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         }
         pendingLatches.clear();
         UiLayoutInspector.clearForeground(this);
+        DualMemoryVault.removeChangeListener(vaultChangeListener);
         CommandCoordinator.detachSink(this);
         try {
             Shizuku.removeBinderReceivedListener(binderReceivedListener);
@@ -958,6 +1030,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             tabId = "assets";
         } else if ("tab_exo".equalsIgnoreCase(tabId)) {
             tabId = "exo";
+        } else if ("doctor".equalsIgnoreCase(tabId)) {
+            closeMobileDrawer();
+            showDeviceHealthDialog();
+            return;
         }
         if ("chat".equals(tabId)) {
             if ("exo".equals(activeSideTab)) {
@@ -1812,8 +1888,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnAddPkt.setOnClickListener(v -> {
             String txt = etPkt.getText().toString().trim();
             if (!txt.isEmpty()) {
-                DualMemoryVault.addPocketItem(this, "pickup",
-                        txt.length() > 18 ? txt.substring(0, 18) : txt, txt, 24);
+                String cleanTopic = txt.length() > 18 ? txt.substring(0, 18) : txt;
+                String cleanNote = txt.length() > 18 ? txt : "";
+                DualMemoryVault.addPocketItem(this, "pickup", cleanTopic, cleanNote, 24);
                 renderActiveTabPanel();
                 refreshDrawerData();
             }
@@ -1840,16 +1917,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 final String note = item.optString("note", "").trim();
                 String lensLabel = mapPocketLensLabel(lens);
 
-                String displayLine;
-                if (note.isEmpty() || note.equals(topic)) {
-                    displayLine = "• [" + lensLabel + "] " + (!topic.isEmpty() ? topic : note);
-                } else if (!topic.isEmpty() && note.startsWith(topic)) {
-                    displayLine = "• [" + lensLabel + "] " + note;
-                } else if (topic.isEmpty()) {
-                    displayLine = "• [" + lensLabel + "] " + note;
-                } else {
-                    displayLine = "• [" + lensLabel + "] " + topic + "\n  " + note;
-                }
+                String displayLine = "• [" + lensLabel + "] "
+                        + DualMemoryVault.formatPocketDisplayLine(topic, note, "\n  ");
 
                 LinearLayout itemRow = new LinearLayout(this);
                 itemRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -5170,9 +5239,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         pendingImageJpegB64 = null;
         setPlusSheetOpen(false);
         updateVoiceSendButtonUi();
-        if ("/doctor".equalsIgnoreCase(text) && (img == null || img.isEmpty())) {
-            switchTab("doctor");
-            toast("已打开设备体检");
+        if (("/doctor".equalsIgnoreCase(text) || "\uFF0Fdoctor".equalsIgnoreCase(text))
+                && (img == null || img.isEmpty())) {
+            showDeviceHealthDialog();
             return;
         }
         CommandCoordinator.dispatchMultimodalAsync(this, text, img, null, false);
@@ -5564,12 +5633,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     if (r != null && r.hubAlive) {
                         directWakeSucceeded[0] = true;
                         directWakeStatusText[0] = "后台副屏已直连唤醒并上线！";
+                        boolean autoResumed = maybeResumePendingBgRetryTaskIfReady(true);
                         onPrivilegeHubStateChangedUi();
                         refreshDrawerData();
-                        toast("后台副屏已激活");
+                        if (!autoResumed) {
+                            toast("后台副屏已激活");
+                        }
                         if (dlgRef[0] != null && dlgRef[0].isShowing()) {
                             dlgRef[0].dismiss();
-                            showBgDisplayRunningStatusDialog();
+                            if (!autoResumed) {
+                                showBgDisplayRunningStatusDialog();
+                            }
                         }
                     } else {
                         directWakeSucceeded[0] = false;
@@ -5589,9 +5663,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (isFinishing() || isDestroyed()) return;
                 ConnectionStateEngine.Snapshot liveSnap = captureCurrentConnectionSnapshot();
                 if (liveSnap.bgDisplayReady) {
+                    boolean autoResumed = maybeResumePendingBgRetryTaskIfReady(true);
                     if (dlgRef[0] != null && dlgRef[0].isShowing()) {
                         dlgRef[0].dismiss();
-                        showBgDisplayRunningStatusDialog();
+                        if (!autoResumed) {
+                            showBgDisplayRunningStatusDialog();
+                        }
                     }
                     return;
                 }
@@ -5989,9 +6066,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                     btnConfirmPair.setOnClickListener(v -> {
                                         if (dlgRef[0] != null) dlgRef[0].dismiss();
                                     });
+                                    boolean autoResumed = maybeResumePendingBgRetryTaskIfReady(true);
                                     onPrivilegeHubStateChangedUi();
                                     refreshDrawerData();
-                                    toast("后台副屏已激活");
+                                    if (autoResumed) {
+                                        if (dlgRef[0] != null && dlgRef[0].isShowing()) {
+                                            dlgRef[0].dismiss();
+                                        }
+                                    } else {
+                                        toast("后台副屏已激活");
+                                    }
                                 } else {
                                     int amberCol = ThemeManager.parseColorSafe(ThemeManager.SEMANTIC_AMBER, 0xFFD97706);
                                     String honestReason = (summary != null && !summary.trim().isEmpty())
@@ -6026,9 +6110,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                                     btnConfirmPair.setOnClickListener(v2 -> {
                                                         if (dlgRef[0] != null) dlgRef[0].dismiss();
                                                     });
+                                                    boolean autoResumed = maybeResumePendingBgRetryTaskIfReady(true);
                                                     onPrivilegeHubStateChangedUi();
                                                     refreshDrawerData();
-                                                    toast("后台副屏已激活");
+                                                    if (autoResumed) {
+                                                        if (dlgRef[0] != null && dlgRef[0].isShowing()) {
+                                                            dlgRef[0].dismiss();
+                                                        }
+                                                    } else {
+                                                        toast("后台副屏已激活");
+                                                    }
                                                 } else {
                                                     String failDetail = (retryRes != null && retryRes.detail != null && !retryRes.detail.trim().isEmpty())
                                                             ? retryRes.detail.trim()
@@ -6636,6 +6727,20 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     @Override
+    public void onDesktopConnectionLost(final String reason) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            clearDesktopOnlineCacheAndRefreshUi(reason);
+        });
+    }
+
+    @Override
+    public boolean isDesktopOnlineCachedForRouting() {
+        return !AutoStealthGuard.isLevel1ManualStealthActive(this)
+                && (usbConnectedCached || desktopConnectedCached || remoteEngineOnlineCached);
+    }
+
+    @Override
     public void onRemoteChannelHandoff(
             final String message, final String url, final String channelLabel, final String userPrompt) {
         runOnUiThread(() -> {
@@ -6943,6 +7048,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     public void onSessionTimelineReplaced() {
         runOnUiThread(() -> {
+            HarnessSessionStore.SessionMeta cur = HarnessSessionStore.ensureActiveSession(this);
+            if (cur == null || lastRenderedSessionId == null
+                    || !cur.id.equals(lastRenderedSessionId)
+                    || cur.messageCount == 0) {
+                pendingBgRetryPrompt.set("");
+            }
             if (!"chat".equals(activeTab)) switchTab("chat");
             renderActiveHarnessTimeline();
             renderAssembledDeck(Collections.emptySet());
@@ -6962,6 +7073,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             updateModeButton();
             if (isModulePaneVisible()) renderActiveTabPanel();
         });
+    }
+
+    @Override
+    public void onVaultDataUpdated(String scope) {
+        scheduleLiveVaultDeckRefresh();
+    }
+
+    private void scheduleLiveVaultDeckRefresh() {
+        if (isFinishing() || isDestroyed()) return;
+        compactProgressHandler.removeCallbacks(liveVaultDeckRefreshRunnable);
+        compactProgressHandler.postDelayed(liveVaultDeckRefreshRunnable, 40L);
     }
 
     @Override
@@ -7644,6 +7766,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 true,
                 checked -> {
                     if (checked) {
+                        if (AutoStealthGuard.isTrueStealthActive(this)) {
+                            toast("当前处于真隐身模式，请先退出隐身再开启悬浮球");
+                            return;
+                        }
                         OverlayHudManager.showCapsule(this);
                         toast("已开启侧边轻滑唤起");
                     } else {
@@ -7780,16 +7906,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             ivAdvChevron.setRotation(open ? 180f : 0f);
         });
 
+        AlertDialog prevSettings = activeSettingsDialogRef != null ? activeSettingsDialogRef.get() : null;
+        if (prevSettings != null && prevSettings.isShowing()) {
+            try { prevSettings.dismiss(); } catch (Throwable ignored) {}
+        }
         dlgRef[0] = showThemedDialog(createThemedDialogBuilder()
                 .setView(scroll)
                 .setNegativeButton("关闭", null));
-        activePairConnectDialogRef = new java.lang.ref.WeakReference<>(dlgRef[0]);
+        activeSettingsDialogRef = new java.lang.ref.WeakReference<>(dlgRef[0]);
         dlgRef[0].setOnDismissListener(d -> {
-            if (!pairConnectDialogReplacing) {
-                if (activePairConnectDialogRef != null && activePairConnectDialogRef.get() == d) {
-                    activePairConnectDialogRef = null;
-                }
-                pairConnectDialogShouldReopenOnResume = false;
+            if (activeSettingsDialogRef != null && activeSettingsDialogRef.get() == d) {
+                activeSettingsDialogRef = null;
             }
         });
     }
@@ -7911,17 +8038,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             btnImport.setEnabled(valid);
             btnImport.setAlpha(valid ? 1.0f : 0.42f);
             if (valid) {
-                btnImport.setText("已检测到加密备份，点击立即恢复");
-                tvImportHint.setText("已识别到剪贴板中的 ShellMind 脱敏备份，点击即可恢复。");
+                btnImport.setText("已检测到剪贴板中的配置备份，点击恢复");
+                tvImportHint.setText("已检测到剪贴板中的配置备份，点击即可恢复。");
                 tvImportHint.setTextColor(greenText);
             } else {
                 btnImport.setText("从剪贴板恢复配置");
-                tvImportHint.setText("先在旧手机点「导出加密备份」复制到剪贴板，这里会自动亮起");
+                tvImportHint.setText("先在旧手机点「导出脱敏备份」复制到剪贴板，这里会自动亮起");
                 tvImportHint.setTextColor(textMuted);
             }
         };
 
-        Button btnExport = makeActionBtn("导出加密备份到剪贴板", theme.primaryBtnBg, theme.primaryBtnFg);
+        Button btnExport = makeActionBtn("导出脱敏备份到剪贴板（已自动去掉密钥和口令）", theme.primaryBtnBg, theme.primaryBtnFg);
         applyBtnHeightSpec(btnExport, 42, 12, 8);
         btnExport.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -9090,7 +9217,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             return;
         }
         boolean connected = snap != null && snap.isEngineConnected();
-        if (!connected && cachedEngineHosts.isEmpty() && !activeHost.hasAnyEndpoint()) {
+        if (!connected && cachedEngineHosts.isEmpty()) {
             engineHostStrip.setVisibility(View.GONE);
             return;
         }
@@ -9098,7 +9225,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
         String channelLbl = connected
                 ? (snap.engineChannelLabel.isEmpty() ? activeHost.channelDisplayLabel() : snap.engineChannelLabel)
-                : activeHost.channelDisplayLabel();
+                : "未连电脑";
         tvEngineChannelBadge.setText(ConnectionStateEngine.formatDedupedPill(channelLbl, activeHost.hostName));
 
         String chipName = ExoHostProfileStore.resolvePreferredAgentHostDisplayName(
@@ -9250,6 +9377,43 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 status.questions, status.recentlyResolvedApprovals);
     }
 
+    static ChannelSyncState reconcileChannelCacheAfterEngineDisconnect() {
+        return new ChannelSyncState(false, false, false);
+    }
+
+    static String formatEngineApprovalReceiptNote(ExoRemoteClient.EngineQuestion q, String choice) {
+        String cleanChoice = MonoIcons.stripColorEmoji(choice != null ? choice : "").trim();
+        if (cleanChoice.isEmpty()) cleanChoice = "已确认";
+        return "已拍板：" + cleanChoice;
+    }
+
+    private void clearDesktopOnlineCacheAndRefreshUi(String reason) {
+        ChannelSyncState offline = reconcileChannelCacheAfterEngineDisconnect();
+        usbConnectedCached = offline.usbConnected;
+        desktopConnectedCached = offline.desktopConnected;
+        remoteEngineOnlineCached = offline.remoteEngineOnline;
+        lastEngineStatusSuccessMs = 0L;
+        cachedEngineHosts = Collections.emptyList();
+        if (ConfigManager.isUsbLoopbackUrl(exoDiscoveredTargetUrl)) {
+            exoDiscoveredTargetUrl = "";
+        }
+        ExoRemoteClient.clearUsbDirectCache();
+        ExoRemoteClient.markDesktopOffline();
+        ExoHostProfileStore.HostProfile activeHost = ExoHostProfileStore.getActiveHost(getApplicationContext());
+        if (activeHost != null && !activeHost.hostId.isEmpty()) {
+            ExoHostProfileStore.updateLastChannelStatus(
+                    getApplicationContext(), activeHost.hostId, ExoHostProfileStore.CHANNEL_OFFLINE, 0L);
+        }
+        if (!offlineDemoController.isActive()) {
+            ExoNotificationSync.cancelTaskProgress(getApplicationContext(), "engine_status");
+            hideCompactProgressBar();
+        }
+        updateTopConnectionPill();
+        renderAssembledDeck(Collections.emptySet());
+        refreshDrawerData();
+        refreshPairConnectDialogIfNeeded(false);
+    }
+
     private void triggerSilentEngineStatusSyncOnResume() {
         if (isFinishing() || isDestroyed() || !activityVisible) return;
         final Context app = getApplicationContext();
@@ -9286,15 +9450,22 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         applySuccessfulEngineStatusOnUiThread(st);
                     });
                 } else {
+                    ExoRemoteClient.clearUsbDirectCache();
+                    ExoRemoteClient.markDesktopOffline();
+                    if (activeHost != null && !activeHost.hostId.isEmpty()) {
+                        ExoHostProfileStore.updateLastChannelStatus(
+                                app, activeHost.hostId, ExoHostProfileStore.CHANNEL_OFFLINE, 0L);
+                    }
                     boolean lanCapableNow = WirelessAdbPairer.isWifiConnected(app)
                             || ExoRemoteClient.isMobileHotspotActive(app);
-                    if (lanCapableNow && !offlineDemoController.isActive()
-                            && !AutoStealthGuard.isLevel1ManualStealthActive(app)) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed() || !activityVisible) return;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || offlineDemoController.isActive()) return;
+                        clearDesktopOnlineCacheAndRefreshUi("resume_status_sync_failed");
+                        if (lanCapableNow && activityVisible
+                                && !AutoStealthGuard.isLevel1ManualStealthActive(app)) {
                             probeDesktopConnectionStatusAsync();
-                        });
-                    }
+                        }
+                    });
                 }
             } catch (Throwable ignored) {
             } finally {
@@ -9451,6 +9622,21 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         }
                     }
                     renderEngineQuestionsUi();
+                    String receiptNote = formatEngineApprovalReceiptNote(q, choice);
+                    HarnessSessionStore.SessionMeta activeSession = HarnessSessionStore.ensureActiveSession(MainActivity.this);
+                    if (activeSession != null) {
+                        HarnessSessionStore.appendTimelineEvent(
+                                MainActivity.this,
+                                activeSession.id,
+                                HarnessSessionStore.TYPE_SYSTEM,
+                                "已拍板",
+                                receiptNote,
+                                true,
+                                null);
+                    }
+                    removeWelcomeCardIfPresent();
+                    addSystemNote(receiptNote);
+                    syncSessionBarFromDiskQuietly();
                     toast(!res.message.isEmpty() ? res.message : ("已提交选择：" + choice));
                 } else {
                     toastLong("提交未成功，请检查电脑连接后重试");
@@ -9968,6 +10154,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (st.ok) {
                     applySuccessfulEngineStatusOnUiThread(st);
                 } else {
+                    if (!finalOnline) {
+                        cachedEngineHosts = Collections.emptyList();
+                        lastEngineStatusSuccessMs = 0L;
+                    }
                     usbConnectedCached = false;
                     desktopConnectedCached = finalOnline && !finalViaRemote;
                     remoteEngineOnlineCached = finalViaRemote;
@@ -10078,7 +10268,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         renderEngineQuestionsUi();
     }
 
+    static boolean shouldSkipDiskTimelineReload(boolean agentLoopRunning, int pendingLatchCount) {
+        return agentLoopRunning || pendingLatchCount > 0;
+    }
+
     private void refreshTimelineFromDiskIfStale() {
+        // 活跃 Agent 执行或阻塞等待人工确认/凭证卡期间，严禁从磁盘旧快照覆写内存 SESSION_HISTORY 或冲掉当前交互卡
+        if (shouldSkipDiskTimelineReload(CommandCoordinator.isAgentLoopRunning(), pendingLatches.size())) {
+            syncSessionBarFromDiskQuietly();
+            return;
+        }
         HarnessSessionStore.SessionMeta latest = HarnessSessionStore.ensureActiveSession(this);
         int diskCount = HarnessSessionStore.getTimelineCount(this, latest.id);
         long diskLastTs = HarnessSessionStore.getLastEventTs(this, latest.id);
@@ -10157,6 +10356,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         HarnessSessionStore.SessionMeta prev = HarnessSessionStore.ensureActiveSession(this);
         HarnessSessionStore.SessionMeta next = HarnessSessionStore.createOrReuseEmptySession(this, null);
         boolean reusedEmpty = prev != null && next != null && prev.id.equals(next.id);
+        pendingBgRetryPrompt.set("");
         DynamicSurfaceAssembler.clearEphemeralOnNewSession(this);
         CommandCoordinator.reloadActiveSessionIntoMemory(this);
         if (!"chat".equals(activeTab)) switchTab("chat");
@@ -10324,7 +10524,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             row.addView(tvMeta);
 
             row.setOnClickListener(v -> {
-                if (!isCur && CommandCoordinator.isAgentLoopRunning()) {
+                if (CommandCoordinator.isAgentLoopRunning()) {
                     toast("当前有任务正在执行，请先等待完成或点 [急停]");
                     return;
                 }
@@ -10698,6 +10898,20 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         if (scroll) scrollToBottom();
     }
 
+    static boolean isRemoteDesktopMessageSource(String sender) {
+        String s = MonoIcons.stripColorEmoji(sender != null ? sender : "").trim();
+        if (s.isEmpty()) return false;
+        return s.contains("电脑")
+                || s.contains("桌面")
+                || s.contains("远程")
+                || s.contains("外骨骼引擎")
+                || s.contains("加密直连");
+    }
+
+    static String resolveResultCardMetaLabel(String sender) {
+        return isRemoteDesktopMessageSource(sender) ? "电脑完成" : "本机完成";
+    }
+
     private void addBubble(String sender, String text, boolean isUser) {
         addBubble(sender, text, isUser, true, Collections.emptyList());
     }
@@ -10755,14 +10969,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             return;
         }
 
-        // 助手消息或电脑成果卡片
-        boolean isDesktopResult = cleanSender.contains("电脑")
-                || cleanSender.contains("桌面")
+        // 助手消息或成果卡片（严格区分本机独立模型 vs 电脑外骨骼/远程引擎来源）
+        boolean fromRemoteDesktop = isRemoteDesktopMessageSource(cleanSender);
+        boolean isResultCard = fromRemoteDesktop
                 || safeText.contains("已更新")
                 || safeText.contains("原稿已留好备份")
                 || safeText.contains("已同步");
 
-        if (isDesktopResult) {
+        if (isResultCard) {
             LinearLayout resultCard = makeCard(theme.surface, theme.border, 16);
             resultCard.setPadding(dp(14), dp(13), dp(14), dp(13));
 
@@ -10778,7 +10992,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             headRow.addView(ivDoc, dlp);
 
             TextView tvTitle = new TextView(this);
-            String cardTitle = !cleanSender.isEmpty() ? cleanSender : "电脑处理完成";
+            String cardTitle = !cleanSender.isEmpty()
+                    ? cleanSender
+                    : (fromRemoteDesktop ? "电脑处理完成" : "本机处理完成");
             tvTitle.setText(cardTitle);
             tvTitle.setTextColor(textPrimary);
             tvTitle.setTextSize(13.5f * theme.fontScale);
@@ -10787,7 +11003,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             headRow.addView(tvTitle);
 
             TextView tvMeta = new TextView(this);
-            tvMeta.setText("电脑完成");
+            tvMeta.setText(resolveResultCardMetaLabel(cleanSender));
             tvMeta.setTextColor(textMuted);
             tvMeta.setTextSize(11.5f);
             headRow.addView(tvMeta);
@@ -10869,7 +11085,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 footRow.addView(tvMemRef);
             }
 
-            if (ConfigManager.isPartEnabled(this, "exo-remote") && desktopConnectedCached) {
+            if (!fromRemoteDesktop && ConfigManager.isPartEnabled(this, "exo-remote") && desktopConnectedCached) {
                 TextView tvDeep = makeSubtleTextLink("电脑深思");
                 LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -11377,8 +11593,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 }
             }
 
-            // 4. 兼容旧版 /api/workbench-v2 工作台探活
-            if (!localOrLanOnline && !remoteOnline && ConfigManager.isExoPaired(app)) {
+            // 4. 兼容旧版 /api/workbench-v2 工作台探活（仅在局域网或 USB 回环可达时尝试，且严禁拿过期被动联系戳伪造在线）
+            if (!localOrLanOnline && !remoteOnline && ConfigManager.isExoPaired(app)
+                    && (lanCapableNow || ExoRemoteClient.isUsbDirectDetected())) {
                 ExoRemoteClient.LiveConnectionProbe probe = ExoRemoteClient.probeLiveConnectionWithAutoHeal(app);
                 boolean online = probe != null && "ONLINE".equals(probe.status);
                 if (probe != null && probe.desktopName != null && !probe.desktopName.trim().isEmpty()) {
@@ -11387,7 +11604,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (probe != null && probe.hubUrl != null && !probe.hubUrl.trim().isEmpty() && !online) {
                     exoDiscoveredTargetUrl = probe.hubUrl.trim();
                 }
-                localOrLanOnline = online || MobileCompanionServer.hasRecentDesktopContact(60_000L);
+                localOrLanOnline = online;
+            }
+
+            if (!localOrLanOnline && !remoteOnline) {
+                ExoRemoteClient.clearUsbDirectCache();
+                ExoRemoteClient.markDesktopOffline();
+                if (activeHost != null && !activeHost.hostId.isEmpty()) {
+                    ExoHostProfileStore.updateLastChannelStatus(
+                            app, activeHost.hostId, ExoHostProfileStore.CHANNEL_OFFLINE, 0L);
+                }
             }
 
             final boolean finalLocalOnline = localOrLanOnline;
@@ -11399,11 +11625,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (finalStatus != null && finalStatus.ok) {
                     applySuccessfulEngineStatusOnUiThread(finalStatus);
                 } else {
-                    usbConnectedCached = ExoRemoteClient.isUsbDirectDetected();
+                    if (!finalLocalOnline && !finalRemoteOnline) {
+                        cachedEngineHosts = Collections.emptyList();
+                        lastEngineStatusSuccessMs = 0L;
+                    }
+                    usbConnectedCached = finalLocalOnline && ExoRemoteClient.isUsbDirectDetected();
                     desktopConnectedCached = finalLocalOnline;
                     remoteEngineOnlineCached = finalRemoteOnline;
                     updateTopConnectionPill();
                     renderAssembledDeck(Collections.emptySet());
+                    refreshDrawerData();
                 }
                 refreshPairConnectDialogIfNeeded(false);
                 if (finalLocalOnline || finalRemoteOnline) {
@@ -12769,8 +13000,18 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         return DualMemoryVault.mergeLocalAndRemoteCards(local, cachedMemoryCards);
     }
 
+    private boolean canSyncDesktopMemoryNow() {
+        if (AutoStealthGuard.isLevel1ManualStealthActive(this)) {
+            return false;
+        }
+        return ExoRemoteClient.canSyncDesktopMemory(this)
+                || usbConnectedCached
+                || desktopConnectedCached
+                || remoteEngineOnlineCached;
+    }
+
     private void syncRemoteMemoryCardsAsync() {
-        if (!ConfigManager.isExoPaired(this) || AutoStealthGuard.isLevel1ManualStealthActive(this)) {
+        if (!canSyncDesktopMemoryNow()) {
             memorySyncedWithDesktop = false;
             return;
         }
@@ -12836,9 +13077,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         refreshDrawerData();
         renderAssembledDeck(Collections.emptySet());
         toast(stale ? "已标为过时，之后不再沿用" : "已恢复该条记忆");
-        if (card.isDesktopCortexCard()
-                && ConfigManager.isExoPaired(this)
-                && !AutoStealthGuard.isLevel1ManualStealthActive(this)) {
+        if (card.isDesktopCortexCard() && canSyncDesktopMemoryNow()) {
             final String remotePath = card.remotePath;
             final String cardId = card.id;
             final String cardText = card.text;
@@ -13235,6 +13474,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     // ==================== 用时才出现的清爽两步温和带路卡（零工程黑话） ====================
 
     private void addBgPermissionGuideCard(String retryPrompt) {
+        if (retryPrompt != null && !retryPrompt.trim().isEmpty()) {
+            pendingBgRetryPrompt.set(retryPrompt.trim());
+        }
         if (layoutMessages == null || theme == null) return;
         LinearLayout card = makeCard(theme.surface, theme.border, 16);
         int textPrimary = ThemeManager.parseColorSafe(theme.textPrimary, Color.BLACK);
@@ -13297,6 +13539,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnSkip.setTextSize(12f);
         applyBtnHeightSpec(btnSkip, 34, 12, 5);
         btnSkip.setOnClickListener(v -> {
+            pendingBgRetryPrompt.set("");
             layoutMessages.removeView(card);
             toast("已收起，下次需要时再提醒");
         });
@@ -14055,9 +14298,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 pRow.addView(circle, clp);
 
                 TextView tvItem = new TextView(this);
-                String line = (!topic.isEmpty() && !note.isEmpty() && !note.equals(topic))
-                        ? (topic + " · " + note)
-                        : (!topic.isEmpty() ? topic : note);
+                String line = DualMemoryVault.formatPocketDisplayLine(topic, note, " · ");
                 tvItem.setText(line);
                 tvItem.setTextColor(textPrimary);
                 tvItem.setTextSize(12.2f);
@@ -14087,9 +14328,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
             final boolean notifAccessOn = ShellMindNotificationService.isNotificationAccessEnabled(this);
             LinearLayout pickupRow = new LinearLayout(this);
-            pickupRow.setOrientation(LinearLayout.HORIZONTAL);
-            pickupRow.setBaselineAligned(false);
-            pickupRow.setGravity(Gravity.CENTER_VERTICAL);
+            pickupRow.setOrientation(LinearLayout.VERTICAL);
             pickupRow.setPadding(0, dp(6), 0, dp(2));
 
             TextView tvPickupAuto = new TextView(this);
@@ -14100,9 +14339,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     ? ThemeManager.parseColorSafe(theme.greenTextHex(), textSub)
                     : textMuted);
             tvPickupAuto.setTextSize(11.3f);
-            tvPickupAuto.setSingleLine(true);
+            tvPickupAuto.setMaxLines(2);
             tvPickupAuto.setEllipsize(TextUtils.TruncateAt.END);
-            tvPickupAuto.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            tvPickupAuto.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             pickupRow.addView(tvPickupAuto);
 
             if (!notifAccessOn) {
@@ -14112,7 +14352,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         v -> ShellMindNotificationService.openNotificationAccessSettings(this));
                 LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                nlp.setMarginStart(dp(8));
+                nlp.topMargin = dp(5);
                 pickupRow.addView(btnAutoPickup, nlp);
             }
             body.addView(pickupRow);
@@ -14286,8 +14526,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         body.addView(tvMemCount);
 
         TextView tvLatest = new TextView(this);
-        if (!activeMem.isEmpty()) {
-            String firstText = activeMem.get(0).text.replace('\n', ' ').trim();
+        DualMemoryVault.MemoryCard latestCard = DualMemoryVault.pickMostRecentActiveCard(this, activeMem);
+        if (latestCard != null) {
+            String firstText = latestCard.text.replace('\n', ' ').trim();
             tvLatest.setText("最近一条：" + firstText);
             tvLatest.setTextColor(textSub);
         } else {
@@ -14322,7 +14563,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         mlp.setMarginEnd(dp(8));
         actions.addView(btnOpenMem, mlp);
 
-        if (ConfigManager.isExoPaired(this) && !AutoStealthGuard.isLevel1ManualStealthActive(this)) {
+        if (canSyncDesktopMemoryNow()) {
             TextView btnSync = makeCompactDeckPill(
                     "同步电脑记忆", false, true,
                     primaryBg, primaryFg, bgColor, borderColor, textPrimary, textMuted,

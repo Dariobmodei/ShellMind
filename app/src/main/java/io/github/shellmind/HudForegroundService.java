@@ -23,20 +23,29 @@ public class HudForegroundService extends Service {
     private static final String CHANNEL_ID = "sm_hud_channel";
     private static final int NOTIF_ID = 2048;
     private static volatile boolean micActive = false;
+    private static volatile boolean serviceRunning = false;
 
     public static void ensureStarted(Context ctx) {
         ensureStarted(ctx, false);
     }
 
     public static void ensureStarted(Context ctx, boolean promoteMic) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (AutoStealthGuard.isTrueStealthActive(app)) {
+            stopQuietly(app);
+            return;
+        }
         if (promoteMic) micActive = true;
         try {
-            Intent i = new Intent(ctx, HudForegroundService.class);
+            Intent i = new Intent(app, HudForegroundService.class);
             i.putExtra("promote_mic", promoteMic || micActive);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(i);
+            if (serviceRunning) {
+                app.startService(i);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(i);
             } else {
-                ctx.startService(i);
+                app.startService(i);
             }
         } catch (Throwable e) {
             SelfDiagnostics.log("FGS", "startForegroundService err: " + e.getMessage());
@@ -44,29 +53,46 @@ public class HudForegroundService extends Service {
     }
 
     public static void demoteMicQuietly(Context ctx) {
+        boolean wasMic = micActive;
         micActive = false;
+        // 仅对已运行中的麦克风前台服务通过普通 startService 降级，确保零前台服务超时竞态
+        if (ctx == null || !wasMic || !serviceRunning) {
+            return;
+        }
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (AutoStealthGuard.isTrueStealthActive(app)) {
+            stopQuietly(app);
+            return;
+        }
         try {
-            Intent i = new Intent(ctx, HudForegroundService.class);
+            Intent i = new Intent(app, HudForegroundService.class);
             i.putExtra("demote_mic", true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(i);
-            } else {
-                ctx.startService(i);
-            }
+            app.startService(i);
         } catch (Throwable ignored) {}
     }
 
     public static void stopQuietly(Context ctx) {
         micActive = false;
+        serviceRunning = false;
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         try {
-            ctx.stopService(new Intent(ctx, HudForegroundService.class));
+            app.stopService(new Intent(app, HudForegroundService.class));
         } catch (Throwable ignored) {}
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
+        serviceRunning = true;
         promoteForeground(micActive);
+    }
+
+    @Override
+    public void onDestroy() {
+        serviceRunning = false;
+        micActive = false;
+        super.onDestroy();
     }
 
     @Override

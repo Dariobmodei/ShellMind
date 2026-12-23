@@ -280,6 +280,19 @@ public final class ExoHostProfileStore {
     }
 
     /**
+     * 判断是否已配置任意可用的电脑外骨骼主机（包含 USB / 局域网 / 远程 E2EE 通道）。
+     */
+    public static synchronized boolean hasAnyConfiguredHost(Context ctx) {
+        if (ctx == null) return false;
+        HostProfile active = getActiveHost(ctx);
+        if (active != null && active.hasAnyEndpoint()) return true;
+        for (HostProfile p : listHosts(ctx)) {
+            if (p != null && p.hasAnyEndpoint()) return true;
+        }
+        return false;
+    }
+
+    /**
      * 新增或按 hostId 合并更新电脑主机，并可选立即切换为当前活跃主机。
      */
     public static synchronized HostProfile upsertHost(Context ctx, HostProfile profile, boolean makeActive) {

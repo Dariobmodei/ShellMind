@@ -270,11 +270,11 @@ public class ShellMindDoctor {
             if (exo != null && exo.reachable) {
                 detail = (exo.message != null && !exo.message.trim().isEmpty() && !exo.authorized)
                         ? exo.message
-                        : "待配对：已发现局域网电脑，但尚未完成配对（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）";
+                        : "待配对：已发现局域网电脑，但尚未完成配对（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
             } else {
                 detail = (exo != null && exo.message != null && !exo.message.isEmpty())
                         ? exo.message
-                        : "待配对：尚未配对电脑（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）";
+                        : "待配对：尚未配对电脑（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
             }
         } else {
             detail = (exo != null && exo.message != null && !exo.message.isEmpty())
@@ -336,7 +336,7 @@ public class ShellMindDoctor {
 
     static String humanizeExoBridgeDetail(String rawDetail) {
         if (rawDetail == null || rawDetail.trim().isEmpty()) {
-            return "尚未配对电脑工作台（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）";
+            return "尚未配对电脑工作台（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
         }
         String s = rawDetail.trim();
         if (s.contains("在线已连接") || s.contains("(seq=")) {
@@ -351,7 +351,8 @@ public class ShellMindDoctor {
         if (s.contains("未连上电脑工作台") || s.contains("未连上桌面外骨骼") || s.contains("当前仅使用移动网络")) {
             return "暂未连上电脑工作台（请确认电脑和手机在同一 Wi-Fi、手机热点或 USB 连接下）";
         }
-        return s.replace("桌面端 dsh-exoskeleton", "电脑工作台")
+        return s.replace("点顶部「随身助理」或在抽屉「设置」→「连接电脑」", "点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」")
+                .replace("桌面端 dsh-exoskeleton", "电脑工作台")
                 .replace("dsh-exoskeleton", "电脑工作台")
                 .replace("桌面外骨骼", "电脑工作台")
                 .replace("桌面端", "电脑工作台")

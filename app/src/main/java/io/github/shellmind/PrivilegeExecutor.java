@@ -122,6 +122,27 @@ public class PrivilegeExecutor {
         return val;
     }
 
+    private static final Pattern UNPRIVILEGED_LOGCAT_CMD = Pattern.compile(
+            "(?i)(?:^|[;&|]\\s*|(?:sh|bash|toybox|busybox)\\s+(?:-c\\s+)?)(?:/[\\w/.-]+/)?logcat\\b"
+    );
+
+    /**
+     * 检测普通非特权进程是否试图直接执行全设备 logcat，避免在 Android 13/14+ 触发
+     * LogAccessDialogActivity（"Allow ShellMind to access all device logs?"）系统敏感弹窗。
+     */
+    static boolean isUnsafeUnprivilegedLogcatCommand(String cmd) {
+        if (cmd == null || cmd.trim().isEmpty()) return false;
+        String trimmed = cmd.trim();
+        if (!UNPRIVILEGED_LOGCAT_CMD.matcher(trimmed).find()) {
+            return false;
+        }
+        int selfPid = android.os.Process.myPid();
+        if (selfPid > 0 && trimmed.contains("--pid=" + selfPid)) {
+            return false;
+        }
+        return true;
+    }
+
     public static boolean isRiskyShellCommand(String cmd) {
         if (cmd == null) return false;
         String trimmed = cmd.trim();
@@ -270,6 +291,12 @@ public class PrivilegeExecutor {
             if (seedHandled != null) {
                 SelfDiagnostics.log("SEED_EXEC", "Direct ContentResolver handled: " + trimmed);
                 return seedHandled;
+            }
+
+            // 普通非特权 App 进程严禁盲调全设备 logcat（Android 13/14+ 会触发系统 LogAccessDialogActivity 弹窗）
+            if (isUnsafeUnprivilegedLogcatCommand(trimmed)) {
+                SelfDiagnostics.log("SEED_EXEC", "Blocked unprivileged logcat in Mode.SHELL to prevent LogAccessDialog");
+                return "已拦截普通权限下的全设备 logcat 读取（避免触发系统日志权限弹窗）；请使用自诊断日志或开启高权限通道后再查。";
             }
 
             // 其余命令（如 getprop, pm list, dumpsys [已获永久 DUMP 权限], ls 等）直接走本应用进程 sh 执行

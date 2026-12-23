@@ -663,7 +663,7 @@ public class ShellMindV410FoundationTest {
         assertTrue(mainSrc.contains("\"连电脑或填模型密钥解锁\""));
         assertTrue(mainSrc.contains("当前未连 Wi-Fi 或个人热点 · 连上后自动亮起"));
         assertTrue(mainSrc.contains("\"完成上面 3 关后自动点亮\""));
-        assertTrue(mainSrc.contains("\"先在旧手机点「导出加密备份」复制到剪贴板，这里会自动亮起\""));
+        assertTrue(mainSrc.contains("\"先在旧手机点「导出脱敏备份」复制到剪贴板，这里会自动亮起\""));
         assertTrue(mainSrc.contains("\"让 AI 处理\""));
         assertTrue(mainSrc.contains("\"连电脑、配远程页或填手机模型后解锁\""));
         assertTrue(mainSrc.contains("WirelessAdbPairer.addEndpointListener("));
