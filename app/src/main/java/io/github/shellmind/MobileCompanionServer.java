@@ -521,8 +521,10 @@ public class MobileCompanionServer {
         if (running.get()) return;
         ServerSocket ss = new ServerSocket();
         ss.setReuseAddress(true);
+        // JVM tests use a ConfigBridge and no discovery. Never expose these mock servers on the LAN.
+        InetAddress bindAddress = appContext == null && !enableDiscovery ? InetAddress.getByName("127.0.0.1") : null;
         try {
-            ss.bind(new InetSocketAddress(requestedPort));
+            ss.bind(new InetSocketAddress(bindAddress, requestedPort));
         } catch (IOException bindErr) {
             if (requestedPort == 0) {
                 try { ss.close(); } catch (Throwable ignored) {}
@@ -531,7 +533,7 @@ public class MobileCompanionServer {
             try { ss.close(); } catch (Throwable ignored) {}
             ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(0));
+            ss.bind(new InetSocketAddress(bindAddress, 0));
             SelfDiagnostics.log("COMPANION_SRV",
                     "Port :" + requestedPort + " busy, dynamically fell back to :" + ss.getLocalPort());
         }

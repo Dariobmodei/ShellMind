@@ -131,11 +131,14 @@ public class AiRouterClient {
         if (low.contains("user location is not supported") || low.contains("failed_precondition")) {
             return "当前网络节点不支持直连该模型服务（地区受限），请切换网络节点、改用国内模型接口，或连接电脑端联动接力回答。";
         }
+        if (low.contains("http 402") || low.contains("insufficient balance") || low.contains("payment required")) {
+            return "当前模型账户余额不足，请到模型平台充值，或点顶部「切换助手」换其他助手继续聊。";
+        }
         if (low.contains("http 401") || low.contains("http 403")
                 || low.contains("unauthenticated") || low.contains("permission_denied")
                 || low.contains("invalid api key") || low.contains("api_key_invalid")
                 || low.contains("incorrect api key")) {
-            return "模型密钥无效或没有访问权限，请从左侧滑开抽屉，点底部「设置」→ 展开「进阶选项」检查密钥设置，或点顶部「随身助理」连上电脑继续用。";
+            return "模型密钥无效或没有访问权限，请点顶部「切换助手 → 换模型 / 改密钥」重新填入，或切换到其他助手继续用。";
         }
         if (low.contains("http 429") || low.contains("resource_exhausted")
                 || low.contains("rate limit") || low.contains("quota")) {
@@ -155,7 +158,7 @@ public class AiRouterClient {
             return "当前请求参数或附件格式不被该模型支持，请简化内容或切换模型后重试。";
         }
         if (low.contains("http 404") || low.contains("not_found")) {
-            return "当前选用的模型名称已下线或暂不可用，请从左侧滑开抽屉，点底部「设置」→ 展开「进阶选项」刷新并切换其他模型。";
+            return "当前选用的模型名称已下线或暂不可用，请点顶部「切换助手 → 换模型 / 改密钥」刷新并更换其他模型。";
         }
         if ((err instanceof IOException && !low.contains("http "))
                 || low.contains("timeout") || low.contains("timed out")
@@ -353,6 +356,8 @@ public class AiRouterClient {
             int toolLoopStep,
             boolean disableTools
     ) throws Exception {
+        // 路由层硬守卫：一旦当前回合声明 localOnly 或已被人工接管取消，绝不发起任何云端 HTTP 请求
+        ExecutionGuard.assertCloudCallPermitted(ExecutionGuard.getCurrentOrActiveTurn(), preferredModel);
         ModelProfileManager.syncPrimaryFromPrefs(ctx);
         JSONObject primarySlot = ModelProfileManager.getSlot(ctx, "primary");
         String slotRoute = primarySlot.optString("networkRoute", "auto");
@@ -365,6 +370,7 @@ public class AiRouterClient {
                 ? new JSONArray()
                 : buildToolDeclarations(ctx, sensitiveScreenConfinement, latestUserText);
         String mediaModality = detectLatestUserModality(history);
+        boolean hadImage = "image".equals(mediaModality);
 
         if (openAiMode) {
             try {
@@ -372,9 +378,13 @@ public class AiRouterClient {
                         ctx, baseUrl, apiKey, preferredModel, slotRoute, sysPrompt, toolDecls, history);
                 ModelProfileManager.markCapabilitySupportedOn200(
                         ctx, "primary", mediaModality, ModelProfileManager.PROTO_OPENAI);
+                CapabilityEvidenceStore.recordRuntimeCallOutcome(
+                        ctx, baseUrl, preferredModel, true, 200, "", hadImage);
                 return new RouteResponse(norm, preferredModel, false);
             } catch (Exception e) {
                 String msg = e.getMessage() != null ? e.getMessage() : "";
+                CapabilityEvidenceStore.recordRuntimeCallOutcome(
+                        ctx, baseUrl, preferredModel, false, 0, msg, hadImage);
                 if (!mediaModality.isEmpty() && isModalityRejectedHttp(msg)) {
                     ModelProfileManager.markCapabilityUnsupportedOn400(ctx, "primary", mediaModality);
                     throw new UnsupportedModalityException(mediaModality, msg);
@@ -408,6 +418,8 @@ public class AiRouterClient {
                 consecutiveTransportFailures = 0;
                 ModelProfileManager.markCapabilitySupportedOn200(
                         ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
+                CapabilityEvidenceStore.recordRuntimeCallOutcome(
+                        ctx, baseUrl, candidateModel, true, 200, "", hadImage);
                 if (!coolingSkipped && !isPrimaryCandidate) {
                     recordPrimaryFailoverSuccess(primaryModel, candidateModel, System.currentTimeMillis());
                 }
@@ -423,6 +435,8 @@ public class AiRouterClient {
                         consecutiveTransportFailures = 0;
                         ModelProfileManager.markCapabilitySupportedOn200(
                                 ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
+                        CapabilityEvidenceStore.recordRuntimeCallOutcome(
+                                ctx, baseUrl, candidateModel, true, 200, "", hadImage);
                         if (!coolingSkipped && !isPrimaryCandidate) {
                             recordPrimaryFailoverSuccess(primaryModel, candidateModel, System.currentTimeMillis());
                         }
@@ -432,6 +446,8 @@ public class AiRouterClient {
                         msg = retryErr.getMessage() != null ? retryErr.getMessage() : "";
                     }
                 }
+                CapabilityEvidenceStore.recordRuntimeCallOutcome(
+                        ctx, baseUrl, candidateModel, false, 0, msg, hadImage);
                 if (!mediaModality.isEmpty() && isModalityRejectedHttp(msg)) {
                     ModelProfileManager.markCapabilityUnsupportedOn400(ctx, "primary", mediaModality);
                     throw new UnsupportedModalityException(mediaModality, msg);
@@ -540,13 +556,14 @@ public class AiRouterClient {
                 .append("## 核心工作准则（权限诚实 · 后台查软件不打断主屏 · 参数直传 · 诚实可靠）\n")
                 .append("0. 真实权限与防撞墙准则：一切以当前实测权限真值为准，排查自身故障时先调 `inspect_self_diagnostics`。\n")
                 .append("   - 当「后台副屏就绪: 否」时，不要盲目调用 `bg_app_session` 或 `bg_scroll_collect`；若「无障碍已开启: 是」则优先使用前台 `query_ui_tree` / `ui_action_batch` 完成读屏与操作；若两者均未开启，直接用一句话大白话说明缺哪个开关以及最省事的开启方式（或优先使用当前已具备的本地能力：打开 App、解析分享链接、记忆与临时备忘、系统设置、连电脑处理），绝不反复撞权限墙触发熔断。\n")
-                .append("   - 引导机主开启后台副屏时，提醒先满足 3 关前置（连着任意 Wi-Fi、开启开发者选项、允许通知权限）；若之前已配对过，先点向导里的「直接连接唤醒（免输 6 位码）」；首次配对看到系统 6 位配对码弹窗后不要切回 ShellMind，直接在屏幕顶部通知横幅点「输入配对码」填入 6 位数字完成。\n")
-                .append("1. 后台小屏幕优先，不抢当前屏幕：在「后台副屏就绪: 是」的前提下，查价格、查房态、比价或读取第三方 App 内容，优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台小屏幕里静默完成，不要前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App 给我看”或后台副屏未就绪时才按需切前台。\n")
+                .append("   - 引导机主开启后台副屏时，必须先分清运行态与重唤醒前提：后台副屏服务拉起后运行在本机，拔掉数据线或切纯 4G/5G 均不受影响，绝不要误导机主说必须一直连着 Wi-Fi；仅在首次无线调试配对，或重启手机/开启隐私隐身停掉服务后想免电脑重新唤醒时，才需临时连一下任意 Wi-Fi、开开发者选项并允许通知（已配对优先点「直接连接唤醒（免输 6 位码）」，首次配对看到 6 位码弹窗后直接在顶部通知横幅点「输入配对码」填入；若身边有电脑也可插数据线或经本机 5555 端口一次授信直接点亮）。\n")
+                .append("   - 界面导航严格以当前真实入口为准：设置项一级为「" + ProductTruthRegistry.SETTINGS_MODEL_KEY + "」「" + ProductTruthRegistry.SETTINGS_MY_PC + "」「" + ProductTruthRegistry.SETTINGS_BG_DISPLAY + "」「" + ProductTruthRegistry.SETTINGS_PRIVACY_STEALTH + "」「" + ProductTruthRegistry.SETTINGS_ABOUT_UPDATE + "」及底部「" + ProductTruthRegistry.SETTINGS_MORE + "」（含「" + ProductTruthRegistry.SETTINGS_HEALTH_CHECK + "」「" + ProductTruthRegistry.SETTINGS_DIAGNOSTICS + "」）；顶部标签条直达「Codex」「反重力」「DSH」「总群」「项目群」「汇报」，绝不提及已淘汰旧菜单名。\n")
+                .append("1. 后台小屏幕优先，主副屏共用离线中文视觉识字与触控：在「后台副屏就绪: 是」的前提下，查价格、查房态、比价或读取第三方 App 内容，优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台小屏幕里静默完成，不要前台 `am start` 抢屏幕；前台 `query_ui_tree` / `ui_action_batch` 与后台 `bg_app_session` 已共用离线中文 OCR 识字与像素坐标点击，面对微信、小程序、WebView 或自绘界面即使无障碍返回 0 个控件，也能直接读文字坐标并点击、滑动、回车与粘贴大段文本，绝不要因为无障碍 0 控件就放弃任务；如果后台小屏幕打开小程序遇到 `stuckOnSplash: true`（连续停在开屏加载页），直接切到前台主屏用 `query_ui_tree` + `ui_action_batch` 视觉接管完成。判断主屏是否息屏一律以工具返回的 `mainScreenOn` 为准，绝不要把后台副屏状态或 `dumpsys` 非主屏槽位误判为手机息屏，更严禁擅自修改系统熄屏时间或强杀用户正在使用的微信等软件。\n")
                 .append("2. 一步搜与直传操作：在后台小屏幕里支持直接传 `app` 中文名；查词直接调 `bg_app_session(op=\"search\", app=..., query=...)`（自动跳过开屏弹窗并返回 `pageDigest` 摘要）；单步点选、输入或翻页直接传 `click_text` / `input_text` / `key_action`。\n")
                 .append("3. 付款红线与人工交接：遇到登录滑块、人脸、密码或最终付款确认按钮时，若页面阻塞或需本人付款，调用 `bg_app_session(op=\"handoff\")` 交由机主确认；价格与商品详情照常读取。\n")
                 .append("4. 原厂能力与第三方协同：翻译、识屏、原厂能力调 `invoke_oem_capability`；实时语音通话或协同调 `launch_companion_ai`；并行小窗调 `launch_app_freeform`。\n")
                 .append("5. 记录经验、长期偏好与临时待办：跑通的新路径调 `record_asset_route` 记录；取件码和临时待办记入 `manage_pocket_ledger`，长期偏好和纠偏写入 `manage_memory_vault`。\n")
-                .append("6. 按需显示功能卡片：当机主当前需求涉及远程连接电脑、银行与游戏隐身、查看/勾选临时备忘、局域网电脑直连、激活后台副屏或查阅我的记忆时，主动调用 `assemble_surface` 在主界面顶部打开 1–3 张最相关功能卡片，用完可传 `dismiss` 收起，不打扰日常纯聊天。\n")
+                .append("6. 克制调用界面卡片：平时纯聊天绝不主动摆卡片打扰机主；只有当机主明确要求打开某项功能面板或急需点选操作时，才按需调用 `assemble_surface` 展示 1–2 张最相关卡片，用完可传 `dismiss` 收起。\n")
                 .append("7. 诚实平实、零黑话：只陈述工具核验过的真实结果，用温和、平实、简洁的自然中文回复，不用夸张大词、满屏加粗或感叹号，对新手一律用大白话分步引导，不抛出代码术语。\n\n");
 
         // 随身外骨骼完全自解释活说明书（放于冻结前缀，兼顾新手自助引导与 KV Cache 命中率）
@@ -572,6 +589,17 @@ public class AiRouterClient {
                 .append("- **当前处于隐身模式**：").append(stealthOn ? "是" : "否").append("\n")
                 .append("- **本地高权限通道**：").append(modeDesc).append("\n");
         sb.append(buildDeviceCapabilitiesBrief(ctx)).append("\n");
+        if (ctx != null) {
+            try {
+                boolean desktopOnlineGuess = ExoStreamHub.isStreamConnected()
+                        || (ConfigManager.isExoPaired(ctx) && !ExoRemoteClient.isLastKnownDesktopOffline());
+                String compactTruth = CapabilityEvidenceStore.buildCompactAgentPromptBlock(
+                        ctx, ConnectionStateEngine.capture(ctx, desktopOnlineGuess));
+                if (compactTruth != null && !compactTruth.trim().isEmpty()) {
+                    sb.append(compactTruth).append("\n");
+                }
+            } catch (Throwable ignored) {}
+        }
         if (ConfigManager.isPartEnabled(ctx, "dual-memory")) {
             String pocketSummary = DualMemoryVault.buildActivePocketPromptSummary(ctx, 8);
             if (pocketSummary != null && !pocketSummary.trim().isEmpty()) {
@@ -656,41 +684,44 @@ public class AiRouterClient {
         }
 
         String connectState;
-        if (snap.desktopOnline) {
+        if (snap.desktopOnline || snap.remoteEngineOnline) {
             connectState = !snap.desktopName.isEmpty()
                     ? ("已就绪（已连上 " + snap.desktopName + "）")
                     : "已就绪（已连上电脑）";
         } else if (snap.lanDirectGate.isReady()) {
-            connectState = "同网已就绪，待连接电脑";
+            connectState = "当前未连上电脑（同网/热点/数据线或 4G 加密远程中转均可直连）";
         } else {
-            connectState = "待开启（需先连上 Wi-Fi）";
+            connectState = "当前未连上电脑（可插数据线、连同 Wi-Fi/热点或在「我的电脑」粘贴远程配对链接走 4G/5G 加密直连）";
         }
 
         String remoteState = snap.remoteChannelConfigured
                 ? ("已就绪（" + snap.remoteChannelLabel + "）")
-                : "待开启（填入远程地址即可用）";
+                : "待配置（在「我的电脑」粘贴配对链接或填远程地址即可出门用 4G/5G 加密直连）";
 
         String bgState = snap.bgDisplayReady
-                ? "已就绪"
-                : ("待开启（无线调试前置 " + snap.wirelessPairReadyStepsCount() + "/3 关）");
+                ? ("已就绪（" + ProductTruthRegistry.BG_RUNTIME_TRUTH_READY + "）")
+                : ("尚未启动（" + ProductTruthRegistry.BG_RUNTIME_TRUTH_NOT_READY + " 当前无线调试前置 "
+                        + snap.wirelessPairReadyStepsCount() + "/3 关）");
 
-        String memoryState = snap.desktopOnline
+        String memoryState = (snap.desktopOnline || snap.remoteEngineOnline)
                 ? "已就绪（本地与电脑记忆已共享）"
                 : "已就绪（本地习惯记忆可用，连电脑后自动同步）";
 
         String ocrState = localOcrAvailable
-                ? "已就绪（无障碍节点不足时自动本地离线中文识字，敏感支付与密码屏自动跳过）"
+                ? "已就绪（离线本地中文识字，不上传原图，敏感支付与密码屏自动跳过）"
                 : "暂不可用";
 
         return "### 本机实时能力简报（请如实参考）\n"
                 + "1. 临时备忘与快递通知自动收取件码（pocket）：" + pocketState + "。\n"
-                + "2. 银行与游戏隐身（stealth）：" + level1State + "；" + level2State + "。\n"
-                + "3. 连接电脑共享记忆与传图传文件（connect）：" + connectState + "。\n"
-                + "4. 出门免服务器远程连接电脑（remote）：" + remoteState + "。\n"
-                + "5. 后台副屏替你查软件（bg_display）：" + bgState + "。\n"
-                + "6. 我的记忆（memory）：" + memoryState + "。\n"
-                + "7. 本地离线中文识字（local_ocr）：" + ocrState + "。\n"
-                + "私人顾问工作方式：首次连通或用户表达日常需求时，不要背功能菜单，先简短问清用户平时最常用什么、最烦哪类琐事；听懂后针对性推荐，并调用 `assemble_surface` 把最顺手的 1~2 张功能卡直接摆到用户眼前。";
+                + "2. 隐私与隐身（stealth，入口：" + ProductTruthRegistry.PATH_PRIVACY_STEALTH + "）：" + level1State + "；" + level2State + "。\n"
+                + "3. 我的电脑与电脑文件（connect，入口：" + ProductTruthRegistry.PATH_MY_PC + "；文件入口：" + ProductTruthRegistry.PATH_DESKTOP_FILES + "）：" + connectState + "。\n"
+                + "4. 出门 4G/5G 加密远程直连电脑（remote）：" + remoteState + "。\n"
+                + "5. 后台副屏替你查软件（bg_display，入口：" + ProductTruthRegistry.PATH_BG_DISPLAY + "）：" + bgState + "。\n"
+                + "6. 跨宿主原会话、群聊、正式回信与资料直传：顶部标签条直达「" + ProductTruthRegistry.TAB_CODEX + "」「" + ProductTruthRegistry.TAB_ANTIGRAVITY + "」「" + ProductTruthRegistry.TAB_DSH + "」（支持点「" + ProductTruthRegistry.PANE_BTN_ATTACH + "」直传最多 8 份图片/PDF/文本，离开后在左侧「" + ProductTruthRegistry.PANE_BTN_SESSIONS + "」抽屉底部点「" + ProductTruthRegistry.PANE_BTN_REPLIES + "」进「" + ProductTruthRegistry.REPLY_INBOX_TITLE + "」自动查收近 48 小时正式回信）以及「" + ProductTruthRegistry.TAB_ALL_ROOM + "」「" + ProductTruthRegistry.TAB_PROJECT_ROOM + "」（支持邀请会话、定向收件、引用回复与点成员直跳原会话）；点顶部助手名进「" + ProductTruthRegistry.TOP_SWITCH_HELPER + "」可随时切换手机本地模型或电脑在线助手。\n"
+                + "7. 电脑汇报与加密推送自更新（入口：" + ProductTruthRegistry.PATH_DESKTOP_REPORTS + "，或" + ProductTruthRegistry.PATH_ABOUT_UPDATE + "）：" + ProductTruthRegistry.PAIRED_UPDATE_TECH_TRUTH + "\n"
+                + "8. 我的记忆（memory）：" + memoryState + "。\n"
+                + "9. 本地离线中文识字（local_ocr）：" + ocrState + "。\n"
+                + "协作原则：直奔机主此刻的真实问题，不说黑话、不背功能菜单、不主动摆冗余功能卡片，也绝不把未证实的原因（如电脑是否关机）说成定论。";
     }
 
     /**
@@ -794,7 +825,7 @@ public class AiRouterClient {
         // 0.5 install_apk_update
         decls.put(new JSONObject()
                 .put("name", "install_apk_update")
-                .put("description", "校验证书签名后在机主批准下无损覆盖更新 ShellMind 安装包（不卸载不清数据）")
+                .put("description", "校验 SHA-256、同包名同证书签名与版本递增后无损覆盖更新 ShellMind（后台高权限服务在线优先静默覆盖自启，否则切至系统安装页确认，不卸载不清数据）")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("apk_path", prop("STRING", "本机 APK 绝对路径，如 /data/local/tmp/update.apk")))
@@ -848,7 +879,7 @@ public class AiRouterClient {
 
         decls.put(new JSONObject()
                 .put("name", "bg_app_session")
-                .put("description", "在不可见的 uid=2000 后台虚拟副屏中打开、搜索、批量无图滚屏采数或操作第三方 App 查实时信息（不抢主屏；支持中文应用名、开屏弹窗自动跳过、无图优先批量滚屏去重与紧凑 pageDigest；遇登录交人类、遇最终付款拦截）")
+                .put("description", "在不可见的 uid=2000 后台虚拟副屏中打开、搜索、批量无图滚屏采数或操作第三方 App 查实时信息（不抢主屏；内置离线中文 OCR 识字与 OCR 坐标点击，0 控件界面也可按文字点击；若小程序卡在开屏页返回 stuckOnSplash=true，请直接切前台用 query_ui_tree + ui_action_batch 视觉接管完成；遇登录交人类、遇最终付款拦截）")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("op", prop("STRING", "search | open | snapshot | scroll_collect | act | recipe | handoff | close"))
@@ -892,35 +923,41 @@ public class AiRouterClient {
 
         decls.put(new JSONObject()
                 .put("name", "query_ui_tree")
-                .put("description", "临时开启无障碍读屏读取当前屏幕精简控件语义树（读完即刻关闭无障碍）")
+                .put("description", "读取当前前台主屏语义控件树，并原生内置离线中文视觉 OCR 识字与像素坐标定位：面对微信、小程序、WebView、自绘界面即使无障碍控件为 0，也会自动截屏识字并返回完整中文文字与 [cx, cy] 点击坐标（绝不因无障碍 0 控件放弃任务）")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
-                                .put("max_nodes", prop("INTEGER", "最大节点数 (默认 50)")))));
+                                .put("max_nodes", prop("INTEGER", "最大节点数 (默认 50)"))
+                                .put("force_ocr", prop("BOOLEAN", "是否强制立即触发离线中文视觉 OCR 识字（默认 false，稀疏/0控件界面会自动触发）")))));
 
         if (ConfigManager.isPartEnabled(ctx, "parallel-runner")) {
             decls.put(new JSONObject()
                     .put("name", "ui_action_batch")
-                    .put("description", "单轮打包执行 1~5 步前台 UI 交互动作（支持直接传 click_text / input_text 或 steps 数组）")
+                    .put("description", "单轮打包执行 1~8 步前台主屏 UI 交互动作，原生内置离线中文 OCR 文字坐标点击与 Shizuku/无障碍统一触控：click_text 无障碍未命中时自动按 OCR 坐标点击，支持点击、滑动、翻页、回车、返回与大段文本粘贴（兼容微信/小程序/WebView 表单填报）")
                     .put("parameters", new JSONObject().put("type", "OBJECT")
                             .put("properties", new JSONObject()
                                     .put("expected_package", prop("STRING", "期望目标应用包名（可选，防误触跳窗）"))
-                                    .put("click_text", prop("STRING", "单步点击目标文本"))
-                                    .put("input_text", prop("STRING", "单步输入文本"))
+                                    .put("click_text", prop("STRING", "单步点击目标文字（无障碍未命中自动走 OCR 坐标点击）"))
+                                    .put("input_text", prop("STRING", "单步输入或粘贴文本（自动支持长文粘贴）"))
+                                    .put("key_action", prop("STRING", "单步按键或翻页：back | home | enter | scroll_down | scroll_up"))
                                     .put("steps", new JSONObject().put("type", "ARRAY").put("description", "动作步骤数组")
                                             .put("items", new JSONObject().put("type", "OBJECT")
                                                     .put("properties", new JSONObject()
-                                                            .put("op", prop("STRING", "click_text | click_xy | paste_text | back | home | wait"))
-                                                            .put("target", prop("STRING", "目标文本"))
-                                                            .put("text", prop("STRING", "输入文本"))
-                                                            .put("x", prop("INTEGER", "横坐标"))
-                                                            .put("y", prop("INTEGER", "纵坐标"))
-                                                            .put("ms", prop("INTEGER", "等待毫秒数"))))))));
+                                                            .put("op", prop("STRING", "click_text | click_xy | tap_xy | swipe | scroll_down | scroll_up | paste_text | set_text | input_text | enter | back | home | wait"))
+                                                            .put("target", prop("STRING", "目标文字"))
+                                                            .put("text", prop("STRING", "输入或粘贴文本"))
+                                                            .put("x", prop("INTEGER", "点击横坐标"))
+                                                            .put("y", prop("INTEGER", "点击纵坐标"))
+                                                            .put("x1", prop("INTEGER", "滑动起点 x1"))
+                                                            .put("y1", prop("INTEGER", "滑动起点 y1"))
+                                                            .put("x2", prop("INTEGER", "滑动终点 x2"))
+                                                            .put("y2", prop("INTEGER", "滑动终点 y2"))
+                                                            .put("ms", prop("INTEGER", "等待或滑动毫秒数"))))))));
         }
 
         // 4. 跨品牌原厂高权限 AI 能力统一调度
         decls.put(new JSONObject()
                 .put("name", "invoke_oem_capability")
-                .put("description", "跨品牌自动调度本机已探测到的原厂高权限 AI 组件（agent_gui/translate/screen_ocr/sandbox_hub/npu_engine），无需用户手动找按钮")
+                .put("description", "跨品牌自动调度本机原厂高权限 AI 组件（agent_gui/translate/screen_ocr/sandbox_hub/npu_engine）；其中 screen_ocr 无原厂组件时直接调用本机统一离线中文 OCR 返回真实屏幕文字与 [cx, cy] 坐标")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("role", prop("STRING", "能力角色：agent_gui | translate | screen_ocr | sandbox_hub | npu_engine"))
@@ -1120,7 +1157,7 @@ public class AiRouterClient {
     static JSONObject buildExoRemoteToolDeclaration() throws Exception {
         return new JSONObject()
                 .put("name", "exo_remote")
-                .put("description", "联动桌面端 DSH 外骨骼工作台 (dsh-exoskeleton)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
+                .put("description", "联动已连接的电脑端外骨骼中枢：查状态、发指令、拍板确认、跨角色对话及图文同步")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list | artifact_upload"))

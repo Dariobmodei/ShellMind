@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application'
 }
 
+// Explicit delivery builds keep the entire feature set and a single native architecture.
+// Without the property the normal APK remains universal.
+def shellmindDeliveryAbi = providers.gradleProperty("shellmindDeliveryAbi").orNull
+if (shellmindDeliveryAbi != null && !(shellmindDeliveryAbi in ['arm64-v8a', 'x86_64'])) {
+    throw new GradleException("shellmindDeliveryAbi must be arm64-v8a or x86_64")
+}
+
 android {
     namespace 'io.github.shellmind'
     compileSdk 35
@@ -10,12 +17,24 @@ android {
         applicationId "io.github.shellmind"
         minSdk 26
         targetSdk 35
-        versionCode 35
-        versionName "4.2.0"
+        versionCode 51
+        versionName "4.3.8"
+        if (shellmindDeliveryAbi != null) {
+            ndk { abiFilters.add(shellmindDeliveryAbi) }
+        }
+    }
+    if (shellmindDeliveryAbi != null) {
+        packaging {
+            jniLibs.useLegacyPackaging = true
+        }
     }
 
     testOptions {
         unitTests.returnDefaultValues = true
+        unitTests.all {
+            // The remote-channel fixtures use a hostname mapped to loopback in JVM tests only.
+            systemProperty 'jdk.net.hosts.file', file('src/test/resources/test-hosts.txt').absolutePath
+        }
     }
 
     buildFeatures {

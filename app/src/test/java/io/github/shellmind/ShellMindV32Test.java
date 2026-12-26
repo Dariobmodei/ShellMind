@@ -226,7 +226,7 @@ public class ShellMindV32Test {
 
     @Test
     public void visionFallbackAndDynamicVersionInPingAndMcp() throws Exception {
-        assertEquals("4.2.0", BuildConfig.VERSION_NAME);
+        assertEquals("4.3.8", BuildConfig.VERSION_NAME);
 
         // 0-node snapshot triggers visionFallback
         JSONObject zeroNodeOut = new JSONObject();
@@ -450,7 +450,7 @@ public class ShellMindV32Test {
     public void exoRemoteToolDeclarationMatchesCutoverContract() throws Exception {
         JSONObject decl = AiRouterClient.buildExoRemoteToolDeclaration();
         assertEquals("exo_remote", decl.getString("name"));
-        assertTrue(decl.getString("description").contains("dsh-exoskeleton"));
+        assertTrue(decl.getString("description").contains("外骨骼"));
         JSONArray tools = AiRouterClient.buildToolDeclarations(null, false, "");
         String allTools = tools.toString();
         assertTrue(allTools.contains("exo_remote"));
@@ -1283,8 +1283,8 @@ public class ShellMindV32Test {
             };
 
             String shieldRes = PrivilegeSeedManager.enterCleanShieldMode(deniedCtx, false);
-            assertTrue("Expected failure prefix, got: " + shieldRes, shieldRes.startsWith("未能开启防检测隐身"));
-            assertFalse(shieldRes.contains("已进入防检测隐身模式"));
+            assertTrue("Expected failure prefix, got: " + shieldRes, shieldRes.startsWith("未能开启隐私隐身"));
+            assertFalse(shieldRes.contains("已进入隐私隐身模式"));
 
             String exitRes = PrivilegeSeedManager.exitCleanShieldMode(deniedCtx, false);
             assertTrue("Expected failure prefix, got: " + exitRes, exitRes.startsWith("未能自动恢复调试开关"));

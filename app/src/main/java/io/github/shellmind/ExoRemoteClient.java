@@ -8,9 +8,6 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
-import android.net.nsd.NsdManager;
-import android.net.nsd.NsdServiceInfo;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,8 +24,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -50,14 +45,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -70,11 +60,11 @@ import java.util.regex.Pattern;
  */
 public class ExoRemoteClient {
 
-    private static final int DEFAULT_PORT = 8952;
+    static final int DEFAULT_PORT = 8952;
     static final int[] FALLBACK_EXO_PORTS = {
             8952, 8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962
     };
-    private static final int HUB_UDP_DISCOVERY_PORT = 8954;
+    static final int HUB_UDP_DISCOVERY_PORT = 8954;
     static final String HUB_NSD_SERVICE_TYPE = "_dsh-exoskeleton._tcp.";
     static final String UDP_PROBE_FIND_HUB = "DSH_EXOSKELETON_FIND_HUB";
     static final String UDP_PROBE_DISCOVER = "DSH_EXOSKELETON_DISCOVER";
@@ -84,9 +74,9 @@ public class ExoRemoteClient {
     private static final int POLL_HTTP_404 = -2;
     private static final int POLL_HTTP_ERR = -3;
     private static volatile long lastSeq = 0;
-    private static volatile Context sAppContext;
-    private static volatile boolean lastDiscoveryNeedsAuth = false;
-    private static volatile String lastDiscoveredHubUrl = "";
+    static volatile Context sAppContext;
+    static volatile boolean lastDiscoveryNeedsAuth = false;
+    static volatile String lastDiscoveredHubUrl = "";
     private static volatile boolean lastKnownDesktopOffline = false;
     private static final AtomicBoolean workerLoopStarted = new AtomicBoolean(false);
     private static volatile Thread mobileWorkerThread;
@@ -94,16 +84,34 @@ public class ExoRemoteClient {
     private static volatile ConnectivityManager activeNetworkCm;
     private static volatile Runnable pendingNetworkChangeRunnable;
     private static volatile Handler networkDebounceHandler;
-    private static final SecureRandom PAIR_RNG = new SecureRandom();
-    private static final Set<String> ACTIVE_REPLY_WATCHERS = ConcurrentHashMap.newKeySet();
+    static final SecureRandom PAIR_RNG = new SecureRandom();
+    static final Set<String> ACTIVE_REPLY_WATCHERS = ConcurrentHashMap.newKeySet();
     private static final Pattern IPV4_PATTERN = Pattern.compile("\\b((?:\\d{1,3}\\.){3}\\d{1,3})\\b");
-    private static final long BOOTSTRAP_SILENT_SYNC_COOLDOWN_MS = 60_000L;
-    private static final Map<String, Long> LAST_BOOTSTRAP_SYNC_MS = new ConcurrentHashMap<>();
-    private static final ExecutorService BOOTSTRAP_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+    static final long BOOTSTRAP_SILENT_SYNC_COOLDOWN_MS = 60_000L;
+    static final Map<String, Long> LAST_BOOTSTRAP_SYNC_MS = new ConcurrentHashMap<>();
+    static final ExecutorService BOOTSTRAP_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "sm-bootstrap-sync");
         t.setDaemon(true);
         return t;
     });
+
+    /**
+     * JVM 单测安全诊断日志：Android 真机写入 Logcat，纯 JVM 单测环境安全降级无异常。
+     */
+    static void logWarn(String area, String op, Throwable err) {
+        if (err == null) return;
+        String detail = err.getClass().getSimpleName()
+                + (err.getMessage() != null && !err.getMessage().trim().isEmpty()
+                        ? (": " + err.getMessage().trim()) : "");
+        try {
+            android.util.Log.w("ExoRemoteClient", "[" + area + "] " + op + " -> " + detail);
+        } catch (Throwable logFallback) {
+            // Pure JVM environment without Android Log framework
+            if (logFallback.getMessage() == null) {
+                return;
+            }
+        }
+    }
 
     public static final class BootstrapBundleResult {
         public final boolean applied;
@@ -149,7 +157,7 @@ public class ExoRemoteClient {
         lastKnownDesktopOffline = offline;
     }
 
-    private static void markDesktopOnline() {
+    static void markDesktopOnline() {
         lastKnownDesktopOffline = false;
     }
 
@@ -239,7 +247,7 @@ public class ExoRemoteClient {
         }
     }
 
-    private static void captureAppContext(Context ctx) {
+    static void captureAppContext(Context ctx) {
         if (ctx != null) {
             Context app = ctx.getApplicationContext();
             sAppContext = (app != null) ? app : ctx;
@@ -511,7 +519,9 @@ public class ExoRemoteClient {
                 if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
                 if (a == 127) return true;
                 if (a == 100 && b >= 64 && b <= 127) return true;
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException nfe) {
+                return false;
+            }
         }
         return false;
     }
@@ -680,7 +690,7 @@ public class ExoRemoteClient {
         return (a & mask) == (b & mask);
     }
 
-    private static boolean isSkippedVirtualOrCellularIface(String name) {
+    static boolean isSkippedVirtualOrCellularIface(String name) {
         if (name == null) return true;
         String n = name.trim().toLowerCase(java.util.Locale.ROOT);
         if (n.isEmpty() || "lo".equals(n)) return true;
@@ -737,7 +747,9 @@ public class ExoRemoteClient {
                     out.add(new LocalLanInterface(name, v4, prefix, bcast));
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "networkOrJsonOp_2", err);
+        }
         return out;
     }
 
@@ -769,7 +781,9 @@ public class ExoRemoteClient {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "networkOrJsonOp_3", err);
+        }
         return false;
     }
 
@@ -788,7 +802,7 @@ public class ExoRemoteClient {
         return null;
     }
 
-    private static final class HttpWireResponse {
+    static final class HttpWireResponse {
         final int code;
         final String body;
         HttpWireResponse(int code, String body) {
@@ -868,7 +882,9 @@ public class ExoRemoteClient {
             if (statusParts.length >= 2) {
                 try {
                     code = Integer.parseInt(statusParts[1]);
-                } catch (NumberFormatException ignored) {}
+                } catch (NumberFormatException err) {
+                    logWarn("CoreNet", "parseHttpStatusCode", err);
+                }
             }
             if (code <= 0) {
                 throw new IOException("Invalid HTTP status line: " + statusLine);
@@ -885,7 +901,9 @@ public class ExoRemoteClient {
                 if ("content-length".equals(name)) {
                     try {
                         contentLength = Integer.parseInt(val);
-                    } catch (NumberFormatException ignored) {}
+                    } catch (NumberFormatException err) {
+                        logWarn("CoreNet", "parseContentLength", err);
+                    }
                 } else if ("transfer-encoding".equals(name) && val.toLowerCase(java.util.Locale.ROOT).contains("chunked")) {
                     chunked = true;
                 }
@@ -906,7 +924,7 @@ public class ExoRemoteClient {
         }
     }
 
-    private static HttpWireResponse executeHttpRequest(
+    static HttpWireResponse executeHttpRequest(
             Context ctx,
             String urlStr,
             String method,
@@ -927,6 +945,9 @@ public class ExoRemoteClient {
         boolean requestSent = false;
         try {
             conn = openLanAwareConnection(u);
+            if (ConfigManager.isUsbLoopbackUrl(urlStr) || !isIdempotentReadMethod(method)) {
+                conn.setInstanceFollowRedirects(false);
+            }
             conn.setRequestMethod(method);
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
@@ -941,10 +962,11 @@ public class ExoRemoteClient {
                 conn.setDoOutput(true);
                 conn.connect();
                 try (OutputStream os = conn.getOutputStream()) {
+                    // A partial write or a close failure can still reach the other end.
+                    requestSent = true;
                     os.write(body);
                     os.flush();
                 }
-                requestSent = true;
             } else {
                 conn.connect();
                 if (!isIdempotentReadMethod(method)) {
@@ -1056,7 +1078,9 @@ public class ExoRemoteClient {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "openLanAwareConnection", err);
+            }
         }
         return (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
     }
@@ -1198,89 +1222,27 @@ public class ExoRemoteClient {
             }
             try {
                 if (android.os.Build.MODEL != null) payload.put("senderId", android.os.Build.MODEL);
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "putSenderId", err);
+            }
             payload.put("idempotencyKey", (idempotencyKey != null && !idempotencyKey.trim().isEmpty())
                     ? idempotencyKey.trim() : ("cmd:" + UUID.randomUUID().toString()));
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "buildCommandPayload", err);
+        }
         return payload;
     }
 
     static List<String> parseHubDiscoveryReply(String jsonBody, String senderIp) {
-        return parseHubDiscoveryReply(jsonBody, senderIp, null);
+        return ExoPairingDiscoveryClient.parseHubDiscoveryReply(jsonBody, senderIp, null);
     }
 
     static List<String> parseHubDiscoveryReply(String jsonBody, String senderIp, String localDeviceId) {
-        Set<String> out = new LinkedHashSet<>();
-        if (jsonBody == null || jsonBody.trim().isEmpty()) return new ArrayList<>();
-        try {
-            JSONObject obj = new JSONObject(jsonBody.trim());
-            String role = obj.optString("role", "").trim().toLowerCase(java.util.Locale.ROOT);
-            // 严格过滤非 desktop-hub 角色（如 mobile-companion），彻底杜绝手机自回声冒充电脑
-            if (!role.isEmpty() && !"desktop-hub".equals(role)) {
-                return new ArrayList<>();
-            }
-            String replyDeviceId = obj.optString("deviceId", "").trim();
-            if (localDeviceId != null && !localDeviceId.trim().isEmpty()
-                    && !replyDeviceId.isEmpty()
-                    && localDeviceId.trim().equalsIgnoreCase(replyDeviceId)) {
-                return new ArrayList<>();
-            }
-            if (role.isEmpty()) {
-                String svc = obj.optString("service", "").trim().toLowerCase(java.util.Locale.ROOT);
-                if ("shellmind-mobile".equals(svc)) {
-                    return new ArrayList<>();
-                }
-                boolean hasDesktopHint = obj.has("hubPort") || obj.has("apiBase")
-                        || obj.has("lanPort") || obj.has("hubUrl") || obj.has("hubUrls");
-                // 兼容无 role 字段但显式含 hubPort/apiBase/lanPort/hubUrl(s) 的旧工作台；拒绝无桌面标记的伴侣回包
-                if (!hasDesktopHint) {
-                    return new ArrayList<>();
-                }
-            }
-
-            int lanPort = obj.optInt("hubPort", obj.optInt("lanPort", obj.optInt("port", -1)));
-            JSONArray urlsArr = obj.optJSONArray("hubUrls");
-            if (urlsArr == null) urlsArr = obj.optJSONArray("urls");
-            if (urlsArr != null) {
-                for (int i = 0; i < urlsArr.length(); i++) {
-                    String raw = urlsArr.optString(i, "").trim();
-                    if (!raw.isEmpty()) {
-                        String norm = normalizeExoBaseUrl(raw);
-                        if (norm.startsWith("http://") || norm.startsWith("https://")) {
-                            out.add(norm);
-                        }
-                    }
-                }
-            }
-            String singleUrl = obj.optString("apiBase",
-                    obj.optString("hubUrl", obj.optString("url", ""))).trim();
-            if (!singleUrl.isEmpty()) {
-                String norm = normalizeExoBaseUrl(singleUrl);
-                if (norm.startsWith("http://") || norm.startsWith("https://")) {
-                    out.add(norm);
-                }
-            }
-            if (lanPort > 0 && lanPort <= 65535 && senderIp != null && isLocalOrVirtualLanHost(senderIp)) {
-                out.add("http://" + senderIp.trim() + ":" + lanPort + "/api/workbench-v2");
-            }
-        } catch (Throwable ignored) {}
-        return new ArrayList<>(out);
+        return ExoPairingDiscoveryClient.parseHubDiscoveryReply(jsonBody, senderIp, localDeviceId);
     }
 
     static void mergeAndSaveCandidateUrls(Context ctx, List<String> newUrls) {
-        if (ctx == null || newUrls == null || newUrls.isEmpty()) return;
-        List<String> normalized = new ArrayList<>();
-        for (String u : newUrls) {
-            if (u != null && !u.trim().isEmpty()) {
-                String norm = normalizeExoBaseUrl(u);
-                if (!norm.isEmpty() && !normalized.contains(norm)) {
-                    normalized.add(norm);
-                }
-            }
-        }
-        if (!normalized.isEmpty()) {
-            ConfigManager.mergeHubCandidatesSeparated(ctx, normalized);
-        }
+        ExoPairingDiscoveryClient.mergeAndSaveCandidateUrls(ctx, newUrls);
     }
 
     static String resolveLocalDeviceId(Context ctx) {
@@ -1290,7 +1252,9 @@ public class ExoRemoteClient {
         try {
             id = android.provider.Settings.Secure.getString(
                     ctx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "resolveAndroidId", err);
+        }
         if (id == null || id.trim().isEmpty()) {
             id = "shellmind-" + Math.abs(name.hashCode());
         }
@@ -1302,932 +1266,76 @@ public class ExoRemoteClient {
             if (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) {
                 return Build.MODEL.trim();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "resolveDeviceName", err);
+        }
         return "Android-Phone";
     }
 
     static boolean isHotspotInterfaceName(String ifName) {
-        if (ifName == null) return false;
-        String n = ifName.trim().toLowerCase(java.util.Locale.ROOT);
-        if (n.isEmpty() || "lo".equals(n) || "wlan0".equals(n)) return false;
-        if (n.startsWith("eth")
-                || n.startsWith("rmnet")
-                || n.startsWith("v4-rmnet")
-                || n.startsWith("ccmni")
-                || n.startsWith("pdp")
-                || n.startsWith("tun")
-                || n.startsWith("ppp")
-                || n.startsWith("dummy")) {
-            return false;
-        }
-        return n.startsWith("ap")
-                || n.startsWith("wlan1")
-                || n.startsWith("wlan2")
-                || n.startsWith("wlan3")
-                || n.startsWith("sap")
-                || n.startsWith("swlan")
-                || n.startsWith("softap")
-                || n.startsWith("tether")
-                || n.startsWith("rndis")
-                || n.startsWith("ncm")
-                || n.startsWith("bridge")
-                || n.startsWith("bt-pan");
+        return ExoPairingDiscoveryClient.isHotspotInterfaceName(ifName);
     }
 
     static boolean isWlanOrHotspotInterfaceName(String ifName) {
-        if (ifName == null) return false;
-        String n = ifName.trim().toLowerCase(java.util.Locale.ROOT);
-        return n.startsWith("wlan") || isHotspotInterfaceName(n);
+        return ExoPairingDiscoveryClient.isWlanOrHotspotInterfaceName(ifName);
     }
 
     public static boolean isMobileHotspotActive(Context ctx) {
-        if (ctx != null) {
-            try {
-                WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                if (wm != null) {
-                    java.lang.reflect.Method m = wm.getClass().getDeclaredMethod("isWifiApEnabled");
-                    m.setAccessible(true);
-                    Object res = m.invoke(wm);
-                    if (res instanceof Boolean && ((Boolean) res)) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        boolean wifiConnected = ctx != null && WirelessAdbPairer.isWifiConnected(ctx);
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (nif == null || !nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
-                String name = nif.getName();
-                boolean explicitHotspot = isHotspotInterfaceName(name);
-                // 真机高通/Android 14+ 开个人热点时可能复用 wlan0，此时 wifiConnected==false 且 wlan0 持有私网 IPv4
-                boolean softApReusedWlan = !wifiConnected && isWlanOrHotspotInterfaceName(name);
-                if (!explicitHotspot && !softApReusedWlan) continue;
-                Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs != null && addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
-                    if (addr instanceof Inet4Address
-                            && !addr.isLoopbackAddress()
-                            && addr.isSiteLocalAddress()) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
+        return ExoPairingDiscoveryClient.isMobileHotspotActive(ctx);
     }
 
     static String buildScanNotFoundGuidance(boolean isHotspotActive) {
-        if (isHotspotActive) {
-            return "手机开热点时，Windows 防火墙常会拦住连接。建议在电脑工作台点「查找手机」反向连上，或把热点网络设为「专用网络」后再搜，不会弄直接问 AI 就行。";
-        }
-        return "还没找到电脑。连同一 Wi-Fi、开热点或插数据线都能连，不会弄直接问 AI 就行。";
+        return ExoPairingDiscoveryClient.buildScanNotFoundGuidance(isHotspotActive);
     }
 
     static List<Integer> collectFallbackProbePorts(String savedUrl, String savedCandidatesCsv) {
-        Set<Integer> ports = new LinkedHashSet<>();
-        List<String> rawUrls = new ArrayList<>();
-        if (savedUrl != null && !savedUrl.trim().isEmpty()) {
-            rawUrls.add(savedUrl.trim());
-        }
-        if (savedCandidatesCsv != null && !savedCandidatesCsv.trim().isEmpty()) {
-            for (String u : savedCandidatesCsv.split(",")) {
-                if (u != null && !u.trim().isEmpty()) {
-                    rawUrls.add(u.trim());
-                }
-            }
-        }
-        for (String raw : rawUrls) {
-            try {
-                String norm = normalizeExoBaseUrl(raw);
-                if (!norm.isEmpty()) {
-                    int p = new URL(norm).getPort();
-                    if (p > 0 && p <= 65535) {
-                        ports.add(p);
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        for (int p : FALLBACK_EXO_PORTS) {
-            ports.add(p);
-        }
-        return new ArrayList<>(ports);
-    }
-
-    private static void bindDatagramSocketToPhysicalLan(Context ctx, DatagramSocket ds) {
-        if (ctx == null || ds == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return;
-            Network[] networks = cm.getAllNetworks();
-            if (networks == null) return;
-            for (Network net : networks) {
-                if (net == null) continue;
-                NetworkCapabilities nc = cm.getNetworkCapabilities(net);
-                if (nc == null || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
-                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                        || nc.hasTransport(NetworkCapabilities.TRANSPORT_USB)) {
-                    net.bindSocket(ds);
-                    return;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static List<InetAddress> collectBroadcastAddresses() {
-        Set<InetAddress> addrs = new LinkedHashSet<>();
-        try {
-            addrs.add(InetAddress.getByName("255.255.255.255"));
-        } catch (Throwable ignored) {}
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                    if (ia != null && ia.getBroadcast() != null) {
-                        addrs.add(ia.getBroadcast());
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return new ArrayList<>(addrs);
-    }
-
-    private static List<String> filterOutSelfCompanionUrls(List<String> urls, Set<String> selfIps) {
-        if (urls == null || urls.isEmpty()) return Collections.emptyList();
-        int selfCompanionPort = MobileCompanionServer.getActivePort();
-        List<String> filtered = new ArrayList<>(urls.size());
-        for (String raw : urls) {
-            if (raw == null || raw.trim().isEmpty()) continue;
-            try {
-                URL u = new URL(raw);
-                int p = u.getPort();
-                String h = u.getHost();
-                if (selfCompanionPort > 0 && p == selfCompanionPort
-                        && h != null && (selfIps.contains(h) || "127.0.0.1".equals(h))) {
-                    continue;
-                }
-            } catch (Throwable ignored) {}
-            filtered.add(raw);
-        }
-        return filtered;
-    }
-
-    private static List<String> discoverHubViaUdpBroadcast(Context ctx) {
-        final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<>());
-        final String localDeviceId = resolveLocalDeviceId(ctx);
-        List<LocalLanInterface> ifaces = listActiveLocalLanInterfaces();
-        final Set<String> selfIps = new LinkedHashSet<>();
-        for (LocalLanInterface iface : ifaces) {
-            if (iface.inet4 != null && iface.inet4.getHostAddress() != null) {
-                selfIps.add(iface.inet4.getHostAddress());
-            }
-        }
-        // 仅广播找电脑的 FIND_HUB 报文，绝不发找手机的 DISCOVER，避免触发任何手机伴侣自回声
-        final byte[][] probes = new byte[][]{
-                UDP_PROBE_FIND_HUB.getBytes(StandardCharsets.UTF_8)
-        };
-        if (ifaces.isEmpty()) {
-            DatagramSocket ds = null;
-            try {
-                ds = new DatagramSocket();
-                ds.setBroadcast(true);
-                ds.setSoTimeout(350);
-                bindDatagramSocketToPhysicalLan(ctx, ds);
-                List<InetAddress> bcasts = collectBroadcastAddresses();
-                for (InetAddress bcast : bcasts) {
-                    for (byte[] probe : probes) {
-                        try {
-                            ds.send(new DatagramPacket(probe, probe.length, bcast, HUB_UDP_DISCOVERY_PORT));
-                        } catch (Throwable ignored) {}
-                    }
-                }
-                long deadline = System.currentTimeMillis() + 900L;
-                byte[] buf = new byte[4096];
-                while (System.currentTimeMillis() < deadline) {
-                    try {
-                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                        ds.receive(pkt);
-                        String body = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
-                        String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
-                        found.addAll(filterOutSelfCompanionUrls(
-                                parseHubDiscoveryReply(body, senderIp, localDeviceId), selfIps));
-                    } catch (Throwable timeoutOrErr) {
-                        if (System.currentTimeMillis() >= deadline) break;
-                    }
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (ds != null) {
-                    try { ds.close(); } catch (Throwable ignored) {}
-                }
-            }
-            return new ArrayList<>(found);
-        }
-
-        final InetAddress globalBcast;
-        InetAddress gb = null;
-        try {
-            gb = InetAddress.getByName("255.255.255.255");
-        } catch (Throwable ignored) {}
-        globalBcast = gb;
-
-        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(6, ifaces.size())));
-        final CountDownLatch latch = new CountDownLatch(ifaces.size());
-        for (final LocalLanInterface iface : ifaces) {
-            pool.execute(() -> {
-                DatagramSocket ds = null;
-                try {
-                    ds = new DatagramSocket(new InetSocketAddress(iface.inet4, 0));
-                    ds.setBroadcast(true);
-                    ds.setSoTimeout(300);
-
-                    List<InetAddress> targets = new ArrayList<>();
-                    if (iface.broadcast != null) targets.add(iface.broadcast);
-                    if (globalBcast != null && !targets.contains(globalBcast)) targets.add(globalBcast);
-                    for (InetAddress bcast : targets) {
-                        for (byte[] probe : probes) {
-                            try {
-                                ds.send(new DatagramPacket(probe, probe.length, bcast, HUB_UDP_DISCOVERY_PORT));
-                            } catch (Throwable ignored) {}
-                        }
-                    }
-
-                    long deadline = System.currentTimeMillis() + 750L;
-                    byte[] buf = new byte[4096];
-                    while (System.currentTimeMillis() < deadline) {
-                        try {
-                            DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                            ds.receive(pkt);
-                            String body = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
-                            String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
-                            found.addAll(filterOutSelfCompanionUrls(
-                                    parseHubDiscoveryReply(body, senderIp, localDeviceId), selfIps));
-                        } catch (Throwable timeoutOrErr) {
-                            if (System.currentTimeMillis() >= deadline) break;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                } finally {
-                    if (ds != null) {
-                        try { ds.close(); } catch (Throwable ignored) {}
-                    }
-                    latch.countDown();
-                }
-            });
-        }
-        try {
-            latch.await(1050L, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-        } finally {
-            pool.shutdownNow();
-        }
-        return new ArrayList<>(found);
-    }
-
-    private static List<String> discoverHubViaNsd(Context ctx) {
-        final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<>());
-        if (ctx == null) return new ArrayList<>();
-        NsdManager nsd = null;
-        NsdManager.DiscoveryListener listener = null;
-        try {
-            nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
-            if (nsd == null) return new ArrayList<>();
-            final NsdManager finalNsd = nsd;
-            final CountDownLatch latch = new CountDownLatch(1);
-            listener = new NsdManager.DiscoveryListener() {
-                @Override public void onDiscoveryStarted(String regType) {}
-                @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { latch.countDown(); }
-                @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
-                @Override public void onDiscoveryStopped(String serviceType) {}
-                @Override public void onServiceLost(NsdServiceInfo serviceInfo) {}
-                @Override
-                public void onServiceFound(NsdServiceInfo serviceInfo) {
-                    if (serviceInfo == null) return;
-                    try {
-                        finalNsd.resolveService(serviceInfo, new NsdManager.ResolveListener() {
-                            @Override public void onResolveFailed(NsdServiceInfo si, int errorCode) {}
-                            @Override
-                            public void onServiceResolved(NsdServiceInfo resolved) {
-                                if (resolved != null && resolved.getHost() != null && resolved.getPort() > 0) {
-                                    String ip = resolved.getHost().getHostAddress();
-                                    if (ip != null && !ip.trim().isEmpty()) {
-                                        found.add("http://" + ip.trim() + ":" + resolved.getPort() + "/api/workbench-v2");
-                                        latch.countDown();
-                                    }
-                                }
-                            }
-                        });
-                    } catch (Throwable ignored) {}
-                }
-            };
-            nsd.discoverServices(HUB_NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener);
-            latch.await(1200L, TimeUnit.MILLISECONDS);
-        } catch (Throwable ignored) {
-        } finally {
-            if (nsd != null && listener != null) {
-                try { nsd.stopServiceDiscovery(listener); } catch (Throwable ignored) {}
-            }
-        }
-        return new ArrayList<>(found);
-    }
-
-    private static final class ProbeHit {
-        final String base;
-        final int httpCode;
-        ProbeHit(String base, int httpCode) {
-            this.base = base;
-            this.httpCode = httpCode;
-        }
-        boolean isAuthorized() {
-            return httpCode >= 200 && httpCode < 300;
-        }
-        boolean isAuthRequired() {
-            return httpCode == 401 || httpCode == 403;
-        }
+        return ExoPairingDiscoveryClient.collectFallbackProbePorts(savedUrl, savedCandidatesCsv);
     }
 
     public static String discoverDesktopExoUrl(Context ctx) {
-        if (ctx == null) return "未找到有效上下文";
-        captureAppContext(ctx);
-        if (ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return "防检测隐身模式已开启，已暂停网络探测";
-        }
-        lastDiscoveryNeedsAuth = false;
-        lastDiscoveredHubUrl = "";
-        String token = ConfigManager.getHubToken(ctx);
-        boolean cellularOnly = isCellularOnlyWithoutLanOrHotspot(ctx);
-        Set<String> fastCandidates = new LinkedHashSet<>();
-        Set<String> explicitSavedBases = new LinkedHashSet<>();
-
-        // 0. 优先动态探测：按所有物理 LAN / SoftAP 网卡绑定的 UDP 广播 + mDNS (_dsh-exoskeleton._tcp.) 自动发现动态端口
-        // 纯 4G/蜂窝网络（无 Wi-Fi 且未开热点）下跳过耗时的局域网广播与 mDNS，仅快探 127.0.0.1 USB 隧道与 Tailscale/公网候选
-        if (!cellularOnly) {
-            List<String> dynamicDiscovered = new ArrayList<>();
-            dynamicDiscovered.addAll(discoverHubViaUdpBroadcast(ctx));
-            dynamicDiscovered.addAll(discoverHubViaNsd(ctx));
-            if (!dynamicDiscovered.isEmpty()) {
-                for (String u : dynamicDiscovered) {
-                    String clean = trimSlash(u);
-                    if (!clean.isEmpty()) {
-                        fastCandidates.add(clean);
-                        explicitSavedBases.add(clean);
-                    }
-                }
-            }
-        }
-
-        String ephemeralUsb = trimSlash(ConfigManager.getEphemeralUsbHubUrl());
-        if (!ephemeralUsb.isEmpty()) {
-            fastCandidates.add(ephemeralUsb);
-            explicitSavedBases.add(ephemeralUsb);
-        }
-
-        String rawSaved = ConfigManager.getHubUrl(ctx);
-        String saved = trimSlash(rawSaved);
-        if (!saved.isEmpty() && !shouldFastSkipLanProbe(cellularOnly, saved)) {
-            fastCandidates.add(saved);
-            explicitSavedBases.add(saved);
-        }
-
-        String savedCandidates = ConfigManager.getHubCandidates(ctx);
-        if (!savedCandidates.isEmpty()) {
-            for (String u : savedCandidates.split(",")) {
-                String clean = trimSlash(u.trim());
-                if (!clean.isEmpty() && !shouldFastSkipLanProbe(cellularOnly, clean)) {
-                    fastCandidates.add(clean);
-                    explicitSavedBases.add(clean);
-                }
-            }
-        }
-
-        List<Integer> fallbackPorts = collectFallbackProbePorts(rawSaved, savedCandidates);
-
-        // 1. USB adb reverse 回环地址全端口组快速探测（覆盖动态滚动端口 8952 + 8955..8962 + 已学端口）
-        if (!testDisableLocalhostDefaultPortsDiscovery) {
-            for (int port : fallbackPorts) {
-                fastCandidates.add("http://127.0.0.1:" + port + "/api/workbench-v2");
-            }
-        }
-
-        List<String> neighborIps = Collections.emptyList();
-        if (!cellularOnly) {
-            // 2. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（Android 10+ 跳过受 SELinux 限制的 /proc/net/arp，彻底清零 avc denied 告警）
-            String arpProc = shouldReadProcNetArp(Build.VERSION.SDK_INT)
-                    ? readFileTextQuietly("/proc/net/arp")
-                    : "";
-            PrivilegeExecutor.Mode m = PrivilegeExecutor.detectBestMode();
-            String ipNeighOut = (m == PrivilegeExecutor.Mode.SHIZUKU || m == PrivilegeExecutor.Mode.ROOT)
-                    ? PrivilegeExecutor.execute(m, "ip neigh 2>/dev/null")
-                    : ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", "ip neigh 2>/dev/null"}, 2);
-            neighborIps = parseNeighborIpsFromArpAndIpNeigh(arpProc, ipNeighOut);
-            for (String ip : neighborIps) {
-                for (int port : fallbackPorts) {
-                    fastCandidates.add("http://" + ip + ":" + port + "/api/workbench-v2");
-                }
-            }
-        }
-
-        ProbeHit hit = probeFirstReachableHit(
-                ctx, new ArrayList<>(fastCandidates), token, explicitSavedBases, cellularOnly ? 900L : 1800L);
-
-        // 3. 优先对所有活跃 LAN / SoftAP /24 子网扫描主端口 8952（纯 4G 蜂窝态直接跳过，避免无意义扫网段）
-        if (hit == null && !cellularOnly) {
-            List<String> allSubnetIps = enumerateLocalSubnetCandidates(600);
-            List<String> primaryPortBases = new ArrayList<>(allSubnetIps.size());
-            for (String ip : allSubnetIps) {
-                primaryPortBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
-            }
-            hit = probeFirstReachableHit(ctx, primaryPortBases, token, explicitSavedBases, 3800L);
-        }
-
-        // 4. 若主端口 8952 全部 /24 子网均未命中，再扫描备用端口 8955..8962（网关与优先地址）
-        if (hit == null && !cellularOnly) {
-            Set<String> fallbackBases = new LinkedHashSet<>();
-            List<String> priorityIps = enumerateLocalSubnetCandidates(180);
-            for (int port : fallbackPorts) {
-                if (port == DEFAULT_PORT) continue;
-                for (String ip : neighborIps) {
-                    fallbackBases.add("http://" + ip + ":" + port + "/api/workbench-v2");
-                }
-                for (String ip : priorityIps) {
-                    fallbackBases.add("http://" + ip + ":" + port + "/api/workbench-v2");
-                }
-            }
-            hit = probeFirstReachableHit(ctx, new ArrayList<>(fallbackBases), token, explicitSavedBases, 2500L);
-        }
-
-        if (hit != null && hit.base != null && !hit.base.isEmpty()) {
-            lastDiscoveredHubUrl = hit.base;
-            if (hit.isAuthRequired() || (token.isEmpty() && !hit.isAuthorized())) {
-                lastDiscoveryNeedsAuth = true;
-                return "已发现电脑端（" + hit.base + "，需确认配对完成授权）";
-            }
-            lastDiscoveryNeedsAuth = false;
-            markDesktopOnline();
-            mergeAndSaveCandidateUrls(ctx, Collections.singletonList(hit.base));
-            ConfigManager.saveExoPairing(ctx, hit.base, null, null);
-            if (ConfigManager.isUsbLoopbackUrl(hit.base)) {
-                maybeSyncBootstrapBundleSilentlyAsync(ctx, hit.base, token);
-            }
-            if (!ConfigManager.isCleanShieldStealthActive(ctx)) {
-                startOrEnsureMobileWorkerLoop(ctx);
-            }
-            return "已自动找到电脑工作台并切换到: " + hit.base;
-        }
-        return "暂未扫到在线的电脑工作台。请确认电脑已打开配套工作台，且手机和电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
+        return ExoPairingDiscoveryClient.discoverDesktopExoUrl(ctx);
     }
 
-    private static boolean isDiscoverySuccessText(String disc) {
-        return disc != null && (disc.startsWith("✅") || disc.startsWith("已自动找到"));
-    }
-
-    private static ProbeHit probeFirstReachableHit(
-            Context ctx, List<String> bases, String token, Set<String> explicitSavedBases, long budgetMs) {
-        if (bases == null || bases.isEmpty()) return null;
-        int poolSize = Math.max(1, Math.min(48, bases.size()));
-        ExecutorService pool = Executors.newFixedThreadPool(poolSize);
-        CompletionService<ProbeHit> ecs = new ExecutorCompletionService<>(pool);
-        ProbeHit authRequiredFallback = null;
-        try {
-            for (final String base : bases) {
-                final boolean allowAny = explicitSavedBases != null && explicitSavedBases.contains(base);
-                ecs.submit(() -> probeBaseStatus(ctx, base, token, allowAny));
-            }
-            long deadline = System.currentTimeMillis() + Math.max(500L, budgetMs);
-            int remaining = bases.size();
-            while (remaining > 0) {
-                long remain = deadline - System.currentTimeMillis();
-                if (remain <= 0) break;
-                Future<ProbeHit> f = ecs.poll(remain, TimeUnit.MILLISECONDS);
-                if (f == null) break;
-                remaining--;
-                try {
-                    ProbeHit hit = f.get();
-                    if (hit != null) {
-                        if (hit.isAuthorized()) {
-                            return hit;
-                        }
-                        if (hit.isAuthRequired() && authRequiredFallback == null) {
-                            authRequiredFallback = hit;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-        } finally {
-            pool.shutdownNow();
-        }
-        return authRequiredFallback;
-    }
-
-    private static ProbeHit probeBaseStatus(Context ctx, String base, String token, boolean allowAnyExplicitUrl) {
-        int pingCode = probeSingleEndpoint(ctx, base + "/remote/ping", token, allowAnyExplicitUrl);
-        if (pingCode == 200) {
-            int stateCode = probeSingleEndpoint(ctx, base + "/remote/state?sinceSeq=0", token, allowAnyExplicitUrl);
-            if (stateCode == 200) {
-                return new ProbeHit(base, 200);
-            }
-            if (stateCode == 401 || stateCode == 403) {
-                return new ProbeHit(base, stateCode);
-            }
-            return new ProbeHit(base, 401);
-        }
-        if (pingCode == 401 || pingCode == 403) {
-            return new ProbeHit(base, pingCode);
-        }
-        if (pingCode == 404) {
-            int stateCode = probeSingleEndpoint(ctx, base + "/remote/state?sinceSeq=0", token, allowAnyExplicitUrl);
-            if (stateCode == 200 || stateCode == 401 || stateCode == 403) {
-                return new ProbeHit(base, stateCode);
-            }
-        }
-        return null;
+    static boolean isDiscoverySuccessText(String disc) {
+        return ExoPairingDiscoveryClient.isDiscoverySuccessText(disc);
     }
 
     static boolean isValidPingBody(String body) {
-        if (body == null || body.isEmpty()) return false;
-        return body.contains("dsh-exoskeleton") || body.contains("seq") || body.contains("contractVersion");
-    }
-
-    private static int probeSingleEndpoint(Context ctx, String urlStr, String token, boolean allowAnyExplicitUrl) {
-        try {
-            URL u = new URL(urlStr);
-            String proto = u.getProtocol();
-            if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
-                return -1;
-            }
-            String host = u.getHost();
-            if (!allowAnyExplicitUrl && !isLocalOrVirtualLanHost(host)) {
-                return -1;
-            }
-            Map<String, String> headers = new LinkedHashMap<>();
-            if (token != null && !token.isEmpty()) {
-                headers.put("Authorization", "Bearer " + token);
-            }
-            HttpWireResponse resp = executeHttpRequest(ctx, urlStr, "GET", headers, null, 450, 500);
-            if (resp.code == 200) {
-                if (urlStr.contains("/remote/ping")) {
-                    return isValidPingBody(resp.body) ? 200 : -1;
-                }
-                return 200;
-            }
-            return resp.code;
-        } catch (Throwable ignored) {
-            return -1;
-        }
-    }
-
-    private static List<String> enumerateLocalSubnetCandidates(int cap) {
-        Set<String> out = new LinkedHashSet<>();
-        List<String[]> subnets = new ArrayList<>();
-        for (LocalLanInterface iface : listActiveLocalLanInterfaces()) {
-            if (iface.inet4 == null) continue;
-            String ip = iface.inet4.getHostAddress();
-            int lastDot = ip.lastIndexOf('.');
-            if (lastDot <= 0) continue;
-            subnets.add(new String[]{ip.substring(0, lastDot + 1), ip.substring(lastDot + 1)});
-        }
-        if (subnets.isEmpty()) {
-            try {
-                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-                while (ifaces != null && ifaces.hasMoreElements()) {
-                    NetworkInterface nif = ifaces.nextElement();
-                    if (!nif.isUp() || nif.isLoopback() || isSkippedVirtualOrCellularIface(nif.getName())) continue;
-                    Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                    while (addrs.hasMoreElements()) {
-                        InetAddress addr = addrs.nextElement();
-                        if (!(addr instanceof Inet4Address)) continue;
-                        String ip = addr.getHostAddress();
-                        if (!isRfc1918PrivateLanHost(ip)) continue;
-                        int lastDot = ip.lastIndexOf('.');
-                        if (lastDot <= 0) continue;
-                        subnets.add(new String[]{ip.substring(0, lastDot + 1), ip.substring(lastDot + 1)});
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-
-        // Pass 1: priority hosts (1..30, 100..145) across active interfaces
-        for (String[] sn : subnets) {
-            if (out.size() >= cap) break;
-            emitRange(out, sn[0], sn[1], 1, 30, cap);
-            emitRange(out, sn[0], sn[1], 100, 145, cap);
-        }
-        // Pass 2: remaining hosts (31..99, 146..254) so 100% of .1..254 DHCP leases are covered
-        for (String[] sn : subnets) {
-            if (out.size() >= cap) break;
-            emitRange(out, sn[0], sn[1], 31, 99, cap);
-            emitRange(out, sn[0], sn[1], 146, 254, cap);
-        }
-        return new ArrayList<>(out);
-    }
-
-    private static void emitRange(Set<String> out, String prefix, String selfLast, int start, int end, int cap) {
-        for (int h = start; h <= end && out.size() < cap; h++) {
-            if (!String.valueOf(h).equals(selfLast)) {
-                out.add(prefix + h);
-            }
-        }
+        return ExoPairingDiscoveryClient.isValidPingBody(body);
     }
 
     public static String generateVerifyCode4() {
-        return String.valueOf(1000 + PAIR_RNG.nextInt(9000));
+        return ExoPairingDiscoveryClient.generateVerifyCode4();
     }
 
     public static DesktopPairResult requestDesktopPairApproval(Context ctx, String baseUrl, String verifyCode) {
-        return requestDesktopPairApproval(ctx, baseUrl, verifyCode, null, null, 1500L, 60_000L);
+        return ExoPairingDiscoveryClient.requestDesktopPairApproval(ctx, baseUrl, verifyCode, null, null, 1500L, 60_000L);
     }
 
     public static DesktopPairResult requestDesktopPairApproval(
-            Context ctx,
-            String baseUrl,
-            String verifyCode,
-            AtomicBoolean cancelFlag,
-            java.util.function.Consumer<String> onPendingCodeCallback
-    ) {
-        return requestDesktopPairApproval(ctx, baseUrl, verifyCode, cancelFlag, onPendingCodeCallback, 1500L, 60_000L);
+            Context ctx, String baseUrl, String verifyCode, AtomicBoolean cancelFlag,
+            java.util.function.Consumer<String> onPendingCodeCallback) {
+        return ExoPairingDiscoveryClient.requestDesktopPairApproval(
+                ctx, baseUrl, verifyCode, cancelFlag, onPendingCodeCallback, 1500L, 60_000L);
     }
 
     static DesktopPairResult requestDesktopPairApproval(
-            Context ctx,
-            String baseUrl,
-            String verifyCode,
-            AtomicBoolean cancelFlag,
-            java.util.function.Consumer<String> onPendingCodeCallback,
-            long pollIntervalMs,
-            long maxWaitMs
-    ) {
-        captureAppContext(ctx);
-        if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new DesktopPairResult(false, "error", "", "", "", "", "", null, -1,
-                    "防检测隐身模式已开启，请先退出隐身后再配对");
-        }
-        String base = normalizeExoBaseUrl(baseUrl);
-        if (base.isEmpty()) {
-            return new DesktopPairResult(false, "error", "", "", "", "", "", null, -1,
-                    "未找到电脑端地址，请先点击自动搜寻电脑");
-        }
-        String resolvedVerifyCode = (verifyCode != null && verifyCode.trim().matches("^\\d{4}$"))
-                ? verifyCode.trim()
-                : generateVerifyCode4();
-        String requestId = UUID.randomUUID().toString();
-        String deviceId = resolveLocalDeviceId(ctx);
-        String deviceName = resolveLocalDeviceName();
-        int activePort = MobileCompanionServer.getActivePort();
-        int companionPort = activePort > 0 ? activePort : MobileCompanionServer.DEFAULT_HTTP_PORT;
-        JSONArray companionUrls = MobileCompanionServer.collectCompanionUrls(companionPort);
-
-        JSONObject reqBody = new JSONObject();
-        try {
-            reqBody.put("requestId", requestId);
-            reqBody.put("deviceId", deviceId);
-            reqBody.put("deviceName", deviceName);
-            reqBody.put("verifyCode", resolvedVerifyCode);
-            reqBody.put("companionPort", companionPort);
-            reqBody.put("companionUrls", companionUrls);
-        } catch (Throwable ignored) {}
-
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Content-Type", "application/json; charset=UTF-8");
-        headers.put("x-workbench-remote", "1");
-
-        String effectiveReqId = requestId;
-        String effectiveCode = resolvedVerifyCode;
-        try {
-            HttpWireResponse initResp = executeHttpRequest(
-                    ctx, base + "/remote/mobile/pair/request", "POST", headers,
-                    reqBody.toString().getBytes(StandardCharsets.UTF_8), 2500, 5000);
-            JSONObject initJson = parseJsonSafe(initResp.body);
-            if (initResp.code < 200 || initResp.code >= 300
-                    || (initJson != null && initJson.has("ok") && !initJson.optBoolean("ok", true))) {
-                String err = initJson != null
-                        ? firstNonEmpty(initJson.optString("error", ""), initJson.optString("message", ""), "HTTP " + initResp.code)
-                        : ("HTTP " + initResp.code);
-                return new DesktopPairResult(false, "error", effectiveReqId, effectiveCode, base, "", "", null, initResp.code, err);
-            }
-            if (initJson != null) {
-                String serverReqId = initJson.optString("requestId", "").trim();
-                if (!serverReqId.isEmpty()) effectiveReqId = serverReqId;
-                String serverCode = initJson.optString("verifyCode", "").trim();
-                if (!serverCode.isEmpty()) effectiveCode = serverCode;
-                String initStatus = initJson.optString("status", "").trim().toLowerCase(java.util.Locale.ROOT);
-                if ("approved".equals(initStatus)) {
-                    return finalizeDesktopPairResponse(ctx, base, effectiveReqId, effectiveCode, initResp.code, initJson, null);
-                }
-            }
-        } catch (Throwable err) {
-            return new DesktopPairResult(false, "error", effectiveReqId, effectiveCode, base, "", "", null, -1,
-                    err.getMessage() != null ? err.getMessage() : "无法连接电脑发起配对请求");
-        }
-
-        if (onPendingCodeCallback != null) {
-            try {
-                onPendingCodeCallback.accept(effectiveCode);
-            } catch (Throwable ignored) {}
-        }
-
-        long safePollMs = Math.max(20L, pollIntervalMs);
-        long safeMaxMs = Math.max(safePollMs, maxWaitMs);
-        long deadline = System.currentTimeMillis() + safeMaxMs;
-        String statusUrl = base + "/remote/mobile/pair/status?requestId=" + encodeQueryParam(effectiveReqId);
-
-        while (System.currentTimeMillis() < deadline) {
-            if (cancelFlag != null && cancelFlag.get()) {
-                return new DesktopPairResult(false, "cancelled", effectiveReqId, effectiveCode, base, "", "", null, 0, "已取消等待");
-            }
-            long sleepUntil = Math.min(deadline, System.currentTimeMillis() + safePollMs);
-            while (System.currentTimeMillis() < sleepUntil) {
-                if (cancelFlag != null && cancelFlag.get()) {
-                    return new DesktopPairResult(false, "cancelled", effectiveReqId, effectiveCode, base, "", "", null, 0, "已取消等待");
-                }
-                long slice = Math.min(150L, sleepUntil - System.currentTimeMillis());
-                if (slice <= 0) break;
-                try {
-                    Thread.sleep(slice);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return new DesktopPairResult(false, "cancelled", effectiveReqId, effectiveCode, base, "", "", null, 0, "已取消等待");
-                }
-            }
-            if (cancelFlag != null && cancelFlag.get()) {
-                return new DesktopPairResult(false, "cancelled", effectiveReqId, effectiveCode, base, "", "", null, 0, "已取消等待");
-            }
-            try {
-                HttpWireResponse pollResp = executeHttpRequest(ctx, statusUrl, "GET", null, null, 1800, 3000);
-                JSONObject pollJson = parseJsonSafe(pollResp.body);
-                if (pollJson == null) {
-                    if (pollResp.code == 404 || pollResp.code == 410) {
-                        return new DesktopPairResult(false, "expired", effectiveReqId, effectiveCode, base, "", "", null, pollResp.code, "配对请求已超时失效");
-                    }
-                    continue;
-                }
-                String st = pollJson.optString("status", "").trim().toLowerCase(java.util.Locale.ROOT);
-                if ("approved".equals(st)) {
-                    return finalizeDesktopPairResponse(ctx, base, effectiveReqId, effectiveCode, pollResp.code, pollJson, null);
-                }
-                if ("rejected".equals(st)) {
-                    return new DesktopPairResult(false, "rejected", effectiveReqId, effectiveCode, base, "", "", null, pollResp.code, "电脑端已拒绝本次连接");
-                }
-                if ("expired".equals(st)) {
-                    return new DesktopPairResult(false, "expired", effectiveReqId, effectiveCode, base, "", "", null, pollResp.code, "等待确认已超时");
-                }
-            } catch (Throwable ignored) {}
-        }
-        return new DesktopPairResult(false, "expired", effectiveReqId, effectiveCode, base, "", "", null, 0, "等待电脑确认已超时（60 秒）");
+            Context ctx, String baseUrl, String verifyCode, AtomicBoolean cancelFlag,
+            java.util.function.Consumer<String> onPendingCodeCallback, long pollIntervalMs, long maxWaitMs) {
+        return ExoPairingDiscoveryClient.requestDesktopPairApproval(
+                ctx, baseUrl, verifyCode, cancelFlag, onPendingCodeCallback, pollIntervalMs, maxWaitMs);
     }
 
     public static DesktopPairResult pairWithDesktopCode(Context ctx, String baseUrl, String sixDigitCode) {
-        captureAppContext(ctx);
-        if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new DesktopPairResult(false, "error", "", "", "", "", "", null, -1,
-                    "防检测隐身模式已开启，请先退出隐身后再配对");
-        }
-        String cleanCode = sixDigitCode != null ? sixDigitCode.replaceAll("\\s+", "") : "";
-        if (!cleanCode.matches("^\\d{6}$")) {
-            return new DesktopPairResult(false, "error", "", "", "", "", "", null, 400,
-                    "请输入电脑屏幕上显示的 6 位数字配对码");
-        }
-        String base = normalizeExoBaseUrl(baseUrl);
-        if (base.isEmpty()) {
-            return new DesktopPairResult(false, "error", "", "", "", "", "", null, -1,
-                    "未找到电脑端地址，请先点击自动搜寻电脑");
-        }
-
-        String deviceId = resolveLocalDeviceId(ctx);
-        String deviceName = resolveLocalDeviceName();
-        int activePort = MobileCompanionServer.getActivePort();
-        int companionPort = activePort > 0 ? activePort : MobileCompanionServer.DEFAULT_HTTP_PORT;
-        JSONArray companionUrls = MobileCompanionServer.collectCompanionUrls(companionPort);
-
-        JSONObject reqBody = new JSONObject();
-        try {
-            reqBody.put("pairingCode", cleanCode);
-            reqBody.put("deviceId", deviceId);
-            reqBody.put("deviceName", deviceName);
-            reqBody.put("companionPort", companionPort);
-            reqBody.put("companionUrls", companionUrls);
-        } catch (Throwable ignored) {}
-
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Content-Type", "application/json; charset=UTF-8");
-        headers.put("x-workbench-remote", "1");
-
-        try {
-            HttpWireResponse resp = executeHttpRequest(
-                    ctx, base + "/remote/mobile/pair/code", "POST", headers,
-                    reqBody.toString().getBytes(StandardCharsets.UTF_8), 2500, 6000);
-            JSONObject json = parseJsonSafe(resp.body);
-            if (resp.code < 200 || resp.code >= 300
-                    || json == null
-                    || (json.has("ok") && !json.optBoolean("ok", false))) {
-                String err = json != null
-                        ? firstNonEmpty(json.optString("error", ""), json.optString("message", ""), "HTTP " + resp.code)
-                        : ("HTTP " + resp.code);
-                return new DesktopPairResult(false, "error", "", "", base, "", "", null, resp.code, err);
-            }
-            return finalizeDesktopPairResponse(ctx, base, "", "", resp.code, json, cleanCode);
-        } catch (Throwable err) {
-            return new DesktopPairResult(false, "error", "", "", base, "", "", null, -1,
-                    err.getMessage() != null ? err.getMessage() : "连接电脑校验配对码失败");
-        }
+        return ExoPairingDiscoveryClient.pairWithDesktopCode(ctx, baseUrl, sixDigitCode);
     }
 
-    private static DesktopPairResult finalizeDesktopPairResponse(
-            Context ctx,
-            String fallbackBase,
-            String requestId,
-            String verifyCode,
-            int httpCode,
-            JSONObject json,
-            String forbiddenRawCode
-    ) {
-        JSONObject dataObj = json != null ? json.optJSONObject("data") : null;
-        String hubToken = firstNonEmpty(
-                json != null ? json.optString("hubToken", "") : "",
-                json != null ? json.optString("token", "") : "",
-                json != null ? json.optString("bearerToken", "") : "",
-                dataObj != null ? dataObj.optString("hubToken", "") : "",
-                dataObj != null ? dataObj.optString("token", "") : "");
-        if (hubToken.isEmpty()
-                || (forbiddenRawCode != null && !forbiddenRawCode.isEmpty() && forbiddenRawCode.equals(hubToken))
-                || hubToken.matches("^\\d{6}$")) {
-            return new DesktopPairResult(false, "error", requestId, verifyCode, fallbackBase, "", "", null, httpCode,
-                    "电脑端未返回有效的配对访问密钥");
-        }
-
-        String rawPrimary = firstNonEmpty(
-                json != null ? json.optString("hubUrl", "") : "",
-                json != null ? json.optString("apiBase", "") : "",
-                json != null ? json.optString("url", "") : "",
-                dataObj != null ? dataObj.optString("hubUrl", "") : "",
-                dataObj != null ? dataObj.optString("apiBase", "") : "");
-        String primaryUrl = !rawPrimary.isEmpty() ? normalizeExoBaseUrl(rawPrimary) : "";
-
-        Set<String> allUrls = new LinkedHashSet<>();
-        if (!fallbackBase.isEmpty()) allUrls.add(fallbackBase);
-        if (!primaryUrl.isEmpty()) allUrls.add(primaryUrl);
-        for (String key : new String[]{"hubUrls", "candidateUrls", "urls"}) {
-            JSONArray arr = json != null ? json.optJSONArray(key) : null;
-            if (arr == null && dataObj != null) arr = dataObj.optJSONArray(key);
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    String norm = normalizeExoBaseUrl(arr.optString(i, ""));
-                    if (!norm.isEmpty()) allUrls.add(norm);
-                }
-            }
-        }
-        String effectiveBase = !fallbackBase.isEmpty()
-                ? fallbackBase
-                : (!primaryUrl.isEmpty() ? primaryUrl : (allUrls.isEmpty() ? "" : allUrls.iterator().next()));
-        String desktopName = firstNonEmpty(
-                json != null ? json.optString("desktopName", "") : "",
-                json != null ? json.optString("hostName", "") : "",
-                json != null ? json.optString("name", "") : "",
-                dataObj != null ? dataObj.optString("desktopName", "") : "");
-        String workspaceDir = firstNonEmpty(
-                json != null ? json.optString("workspaceDir", "") : "",
-                json != null ? json.optString("workspace", "") : "",
-                dataObj != null ? dataObj.optString("workspaceDir", "") : "");
-
-        List<String> urlList = new ArrayList<>(allUrls);
-        if (ctx != null) {
-            if (!urlList.isEmpty()) {
-                mergeAndSaveCandidateUrls(ctx, urlList);
-            }
-            ConfigManager.saveHubConfig(ctx, effectiveBase, hubToken, workspaceDir.isEmpty() ? null : workspaceDir,
-                    desktopName.isEmpty() ? null : desktopName);
-            ConfigManager.setHubLastOnlineAt(ctx, System.currentTimeMillis());
-            BootstrapBundleResult inlineBundle = hasExplicitBootstrapBundle(json)
-                    ? applyBootstrapBundle(ctx, json)
-                    : null;
-            if ((inlineBundle == null || !inlineBundle.applied)
-                    && (ConfigManager.getHubUrl(ctx).isEmpty()
-                    || !RemoteWebChannelManager.loadConfig(ctx).hasValidUrl())) {
-                maybeSyncBootstrapBundleSilentlyAsync(ctx, effectiveBase, hubToken);
-            }
-            lastDiscoveryNeedsAuth = false;
-            lastDiscoveredHubUrl = effectiveBase;
-            if (!ConfigManager.isCleanShieldStealthActive(ctx)) {
-                startOrEnsureMobileWorkerLoop(ctx);
-            }
-            CommandCoordinator.notifyConfigUpdated();
-        }
-        return new DesktopPairResult(true, "approved", requestId, verifyCode, effectiveBase, hubToken,
-                desktopName, urlList, httpCode, "");
-    }
-
-    private static JSONObject parseJsonSafe(String raw) {
+    static JSONObject parseJsonSafe(String raw) {
         if (raw == null || raw.trim().isEmpty()) return null;
         try {
             return new JSONObject(raw.trim());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            logWarn("Json", "parseJsonSafe", err);
             return null;
         }
     }
@@ -2268,7 +1376,9 @@ public class ExoRemoteClient {
                     }
                     try {
                         onNetworkChanged.run();
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable err) {
+                        logWarn("CoreNet", "onNetworkChangedCallback", err);
+                    }
                 };
                 pendingNetworkChangeRunnable = next;
                 handler.postDelayed(next, 800L);
@@ -2316,7 +1426,9 @@ public class ExoRemoteClient {
             }
             activeNetworkCallback = cb;
             activeNetworkCm = cm;
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "registerNetworkCallback", err);
+        }
     }
 
     public static synchronized void unregisterNetworkChangeListener(Context ctx) {
@@ -2325,7 +1437,9 @@ public class ExoRemoteClient {
                 networkDebounceHandler.removeCallbacks(pendingNetworkChangeRunnable);
             }
             pendingNetworkChangeRunnable = null;
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "cancelNetworkDebounce", err);
+        }
         ConnectivityManager.NetworkCallback cb = activeNetworkCallback;
         ConnectivityManager cm = activeNetworkCm;
         activeNetworkCallback = null;
@@ -2338,7 +1452,9 @@ public class ExoRemoteClient {
                 if (cm != null) {
                     cm.unregisterNetworkCallback(cb);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "unregisterNetworkCallback", err);
+            }
         }
     }
 
@@ -2350,8 +1466,12 @@ public class ExoRemoteClient {
         if (t != null) {
             try {
                 t.interrupt();
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "interruptWorkerThread", err);
+            }
         }
+        ExoStreamHub.stopQuietly();
+        RemoteRelayCommandPoller.stopQuietly();
         MobileCompanionServer.stopQuietly();
     }
 
@@ -2372,7 +1492,7 @@ public class ExoRemoteClient {
         }
         if (ConfigManager.isCleanShieldStealthActive(ctx)) {
             return new LiveConnectionProbe("OFFLINE", "", ConfigManager.getHubDesktopName(ctx),
-                    "防检测隐身模式已开启（已暂停所有网络探测，0 流量）");
+                    "隐私隐身模式已开启（已暂停所有网络探测，0 流量）");
         }
         String token = ConfigManager.getHubToken(ctx);
         boolean hasToken = !token.isEmpty();
@@ -2576,7 +1696,9 @@ public class ExoRemoteClient {
             if (workspaceDir != null && !workspaceDir.trim().isEmpty()) {
                 relayPayload.put("workspaceDir", workspaceDir.trim());
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "buildFetchRemoteStateRelayPayload", err);
+        }
         return relayPayload;
     }
 
@@ -2635,13 +1757,13 @@ public class ExoRemoteClient {
         captureAppContext(ctx);
         if (ctx == null) {
             return new ProbeStatus(false, false, 0,
-                    "尚未配对桌面端（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）", null);
+                    "尚未配对电脑（可在" + ProductTruthRegistry.PATH_MY_PC + "完成配对）", null);
         }
         if (!ConfigManager.isPartEnabled(ctx, "exo-remote")) {
             return new ProbeStatus(false, false, 0, "电脑无线联动开关已关闭", null);
         }
         if (ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new ProbeStatus(false, false, 0, "防检测隐身模式已开启，已暂停网络探测", null);
+            return new ProbeStatus(false, false, 0, "隐私隐身模式已开启，已暂停网络探测", null);
         }
         if (resetSeq) lastSeq = 0;
         String ephemeralUsb = trimSlash(ConfigManager.getEphemeralUsbHubUrl());
@@ -2690,7 +1812,7 @@ public class ExoRemoteClient {
             }
             if (first != null) return first;
             return new ProbeStatus(false, false, 0,
-                    "尚未配对桌面端（点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）", null);
+                    "尚未配对电脑（可在" + ProductTruthRegistry.PATH_MY_PC + "完成配对）", null);
         }
 
         if (shouldFastSkipLanProbe(cellularOnly, base)) {
@@ -2781,12 +1903,14 @@ public class ExoRemoteClient {
         }
     }
 
-    private static String encodeQueryParam(String val) {
+    static String encodeQueryParam(String val) {
         if (val == null) return "";
         try {
             String androidEncoded = Uri.encode(val);
             if (androidEncoded != null) return androidEncoded;
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "androidUriEncodeFallback", err);
+        }
         try {
             return URLEncoder.encode(val, "UTF-8").replace("+", "%20");
         } catch (Throwable ignored) {
@@ -2915,14 +2039,16 @@ public class ExoRemoteClient {
                         false, requestId, mobileSessionId, mobileSessionTitle, 8000, options);
                 String curWs = ConfigManager.getHubWorkspace(ctx);
                 if (!curWs.isEmpty()) {
-                    try { payload.put("workspaceDir", curWs); } catch (Throwable ignored) {}
+                    try { payload.put("workspaceDir", curWs); } catch (Throwable err) {
+     logWarn("CoreNet", "networkOrJsonOp_4", err);
+ }
                 }
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) {
                     return rev;
                 }
             }
-            return new DelegateResult(false, "尚未配对电脑（请点顶部「随身助理」或在抽屉「设置」→「连接电脑」完成配对）", tier);
+            return new DelegateResult(false, "尚未配对电脑（可在" + ProductTruthRegistry.PATH_MY_PC + "完成配对）", tier);
         }
         String token = ConfigManager.getHubToken(ctx);
         String ws = ConfigManager.getHubWorkspace(ctx);
@@ -2981,7 +2107,9 @@ public class ExoRemoteClient {
                         false, requestId, mobileSessionId, mobileSessionTitle, 8000, options);
                 String freshWs = ConfigManager.getHubWorkspace(ctx);
                 if (!freshWs.isEmpty()) {
-                    try { payload.put("workspaceDir", freshWs); } catch (Throwable ignored) {}
+                    try { payload.put("workspaceDir", freshWs); } catch (Throwable err) {
+     logWarn("CoreNet", "networkOrJsonOp_5", err);
+ }
                 }
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) {
@@ -3201,7 +2329,9 @@ public class ExoRemoteClient {
         if (!MobileCompanionServer.isRunning()) return null;
         try {
             if (payload != null) payload.put("waitMs", 8000);
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "putReverseRelayWaitMs", err);
+        }
         JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(payload, 16000L);
         return parseReverseRelayResult(command, tier, escalateToMainBrain, revResp);
     }
@@ -3278,13 +2408,17 @@ public class ExoRemoteClient {
                 JSONObject obj = null;
                 try {
                     obj = new JSONObject(body);
-                } catch (Throwable ignored) {}
+                } catch (Throwable err) {
+                    logWarn("CoreNet", "parseCommandSuccessJson", err);
+                }
                 return formatCommandSuccess(command, tier, escalateToMainBrain, obj, body);
             }
             JSONObject errObj = null;
             try {
                 errObj = new JSONObject(body);
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "parseCommandErrorJson", err);
+            }
             if (errObj != null) {
                 JSONObject errData = errObj.optJSONObject("data");
                 String errApprovalId = firstNonEmpty(
@@ -3372,7 +2506,9 @@ public class ExoRemoteClient {
                         if (consecutiveNetFailures >= 2 && MainActivity.isActivityVisible()) {
                             try {
                                 discoverDesktopExoUrl(app);
-                            } catch (Throwable ignored) {}
+                            } catch (Throwable err) {
+                                logWarn("CoreNet", "workerRediscoverDesktop", err);
+                            }
                             consecutiveNetFailures = 0;
                         }
                         backoffMs = (pollState == POLL_HTTP_404)
@@ -3387,7 +2523,9 @@ public class ExoRemoteClient {
                     if (consecutiveNetFailures >= 2 && MainActivity.isActivityVisible()) {
                         try {
                             discoverDesktopExoUrl(app);
-                        } catch (Throwable ignored) {}
+                        } catch (Throwable rediscoverErr) {
+                            logWarn("CoreNet", "workerRediscoverDesktop", rediscoverErr);
+                        }
                         consecutiveNetFailures = 0;
                     }
                     backoffMs = Math.min(30000, backoffMs + 5000);
@@ -3418,7 +2556,8 @@ public class ExoRemoteClient {
         try {
             deviceId = android.provider.Settings.Secure.getString(
                     app.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            logWarn("CoreNet", "resolveAndroidId", err);
         }
         if (deviceId == null || deviceId.trim().isEmpty()) {
             deviceId = "shellmind-" + Math.abs(deviceName.hashCode());
@@ -3510,7 +2649,9 @@ public class ExoRemoteClient {
             }
             executeHttpRequest(app, base + "/remote/mobile/result", "POST", headers,
                     resultPayload.toString().getBytes(StandardCharsets.UTF_8), 2000, 6000);
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            logWarn("CoreNet", "postMobileResult", err);
+        }
     }
 
     public static String decideQuestion(Context ctx, String questionId, int oneBasedOptionIndex) {
@@ -3519,358 +2660,39 @@ public class ExoRemoteClient {
         return sendRemoteCommand(ctx, cmd, idem);
     }
 
-    private static String stripDataUriPrefix(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        if (s.startsWith("data:")) {
-            int comma = s.indexOf(',');
-            if (comma >= 0 && comma + 1 < s.length()) {
-                return s.substring(comma + 1).trim();
-            }
-        }
-        return s;
+    public static JSONObject uploadMobileArtifact(
+            Context ctx, String mediaBase64, String mimeType, String filename, String note) {
+        return ExoMobileFilesClient.uploadMobileArtifact(ctx, mediaBase64, mimeType, filename, note);
     }
 
     public static JSONObject uploadMobileArtifact(
-            Context ctx,
-            String mediaBase64,
-            String mimeType,
-            String filename,
-            String note
-    ) {
-        captureAppContext(ctx);
-        String rawB64 = stripDataUriPrefix(mediaBase64);
-        if (rawB64.isEmpty()) {
-            return buildDialogueErrorJson("empty_artifact_payload");
-        }
-        if (ctx == null) {
-            return buildDialogueErrorJson("missing_context");
-        }
-        String cleanMime = (mimeType != null && !mimeType.trim().isEmpty())
-                ? mimeType.trim() : "application/octet-stream";
-        String cleanName = filename != null ? filename.trim() : "";
-        String cleanNote = note != null ? note.trim() : "";
-
-        JSONObject body = new JSONObject();
-        try {
-            body.put("mimeType", cleanMime);
-            body.put("idempotencyKey", "art:" + UUID.randomUUID().toString());
-            String ws = ConfigManager.getHubWorkspace(ctx);
-            if (!ws.isEmpty()) body.put("workspaceDir", ws);
-            if (!cleanName.isEmpty()) {
-                body.put("filename", cleanName);
-                body.put("label", cleanName);
-            } else if (!cleanNote.isEmpty()) {
-                body.put("label", cleanNote);
-            }
-            if (!cleanNote.isEmpty()) body.put("note", cleanNote);
-            body.put("mediaBase64", rawB64);
-            if (cleanMime.startsWith("image/")) {
-                body.put("imageJpegB64", rawB64);
-            } else if (cleanMime.startsWith("audio/")) {
-                body.put("audioWavB64", rawB64);
-            }
-        } catch (Throwable ignored) {}
-
-        return postArtifactBody(ctx, body);
-    }
-
-    public static JSONObject uploadMobileArtifact(
-            Context ctx,
-            String imageJpegB64,
-            String label,
-            String ticketId,
-            String note,
-            String html
-    ) {
-        return uploadMobileArtifactInternal(ctx, imageJpegB64, label, ticketId, note, html, false, "");
+            Context ctx, String imageJpegB64, String label, String ticketId, String note, String html) {
+        return ExoMobileFilesClient.uploadMobileArtifactInternal(ctx, imageJpegB64, label, ticketId, note, html, false, "");
     }
 
     public static JSONObject uploadMobileArtifactAndWake(
-            Context ctx,
-            String imageJpegB64,
-            String label,
-            String ticketId,
-            String note,
-            boolean wakeCoordinator,
-            String wakeText
-    ) {
-        return uploadMobileArtifactInternal(ctx, imageJpegB64, label, ticketId, note, null, wakeCoordinator, wakeText);
-    }
-
-    private static JSONObject uploadMobileArtifactInternal(
-            Context ctx,
-            String imageJpegB64,
-            String label,
-            String ticketId,
-            String note,
-            String html,
-            boolean wakeCoordinator,
-            String wakeText
-    ) {
-        captureAppContext(ctx);
-        String img = stripDataUriPrefix(imageJpegB64);
-        String htmlStr = html != null ? html.trim() : "";
-        if (img.isEmpty() && htmlStr.isEmpty()) {
-            return buildDialogueErrorJson("empty_artifact_payload");
-        }
-        if (ctx == null) {
-            return buildDialogueErrorJson("missing_context");
-        }
-
-        JSONObject body = new JSONObject();
-        try {
-            body.put("imageJpegB64", img);
-            body.put("idempotencyKey", "art:" + UUID.randomUUID().toString());
-            if (!img.isEmpty()) {
-                body.put("mimeType", "image/jpeg");
-            }
-            String ws = ConfigManager.getHubWorkspace(ctx);
-            if (!ws.isEmpty()) body.put("workspaceDir", ws);
-            if (label != null && !label.trim().isEmpty()) body.put("label", label.trim());
-            if (ticketId != null && !ticketId.trim().isEmpty()) body.put("ticketId", ticketId.trim());
-            if (note != null && !note.trim().isEmpty()) body.put("note", note.trim());
-            if (!htmlStr.isEmpty()) body.put("html", htmlStr);
-            if (wakeCoordinator) {
-                String cleanWake = (wakeText != null && !wakeText.trim().isEmpty())
-                        ? wakeText.trim()
-                        : ((note != null && !note.trim().isEmpty())
-                                ? note.trim()
-                                : "我刚用手机传了一张照片进预览窗口，请查看并处理");
-                body.put("wakeCoordinator", true);
-                body.put("wakeText", cleanWake);
-                body.put("wakeTarget", "@coordinator");
-            }
-        } catch (Throwable ignored) {}
-
-        return postArtifactBody(ctx, body);
+            Context ctx, String imageJpegB64, String label, String ticketId, String note,
+            boolean wakeCoordinator, String wakeText) {
+        return ExoMobileFilesClient.uploadMobileArtifactInternal(
+                ctx, imageJpegB64, label, ticketId, note, null, wakeCoordinator, wakeText);
     }
 
     static PhotoUploadWakeResult evaluatePhotoUploadWake(
-            JSONObject artResp,
-            String wakePrompt,
-            java.util.function.Supplier<JSONObject> legacyDialogueFallback
-    ) {
-        boolean uploadOk = artResp != null && artResp.optBoolean("ok", false);
-        if (!uploadOk) {
-            String err = artResp != null
-                    ? firstNonEmpty(artResp.optString("error", ""), "HTTP " + artResp.optInt("httpCode", -1))
-                    : "请检查电脑连接";
-            return new PhotoUploadWakeResult(
-                    false, false, artResp, null, wakePrompt, err, "传图失败: " + err);
-        }
-
-        if (artResp.has("coordinatorWoken")) {
-            boolean woken = artResp.optBoolean("coordinatorWoken", false);
-            if (woken) {
-                return new PhotoUploadWakeResult(
-                        true, true, artResp, null, wakePrompt, "",
-                        "照片已传到电脑预览窗口并通知电脑助手");
-            }
-            String wakeErr = firstNonEmpty(
-                    artResp.optString("wakeError", ""),
-                    artResp.optString("error", ""),
-                    "电脑端暂未通知电脑助手");
-            return new PhotoUploadWakeResult(
-                    true, false, artResp, null, wakePrompt, wakeErr,
-                    "照片已传到电脑预览窗口，但暂未通知电脑助手（" + wakeErr + "）");
-        }
-
-        // 兼容不支持原子唤醒的旧版工作台：再调 /remote/dialogue 并严格校验 ok === true
-        JSONObject wakeResp = legacyDialogueFallback != null ? legacyDialogueFallback.get() : null;
-        boolean wakeOk = wakeResp != null && wakeResp.optBoolean("ok", false);
-        if (wakeOk) {
-            return new PhotoUploadWakeResult(
-                    true, true, artResp, wakeResp, wakePrompt, "",
-                    "照片已传到电脑预览窗口并通知电脑助手");
-        }
-        String wakeErr = wakeResp != null
-                ? firstNonEmpty(wakeResp.optString("error", ""),
-                        wakeResp.optString("reply", ""),
-                        "HTTP " + wakeResp.optInt("httpCode", -1))
-                : "未收到唤醒确认";
-        return new PhotoUploadWakeResult(
-                true, false, artResp, wakeResp, wakePrompt, wakeErr,
-                "照片已传到电脑预览窗口，但暂未通知电脑助手（" + wakeErr + "）");
+            JSONObject artResp, String wakePrompt,
+            java.util.function.Supplier<JSONObject> legacyDialogueFallback) {
+        return ExoMobileFilesClient.evaluatePhotoUploadWake(artResp, wakePrompt, legacyDialogueFallback);
     }
 
     public static PhotoUploadWakeResult uploadPhotoAndWakeCoordinator(
-            Context ctx,
-            String imageJpegB64,
-            String label,
-            String note
-    ) {
-        String cleanNote = note != null ? note.trim() : "";
-        String baseWakeText = cleanNote.isEmpty()
-                ? "我刚用手机传了一张照片进预览窗口，请查看并处理"
-                : cleanNote;
-        JSONObject art = uploadMobileArtifactAndWake(
-                ctx,
-                imageJpegB64,
-                label,
-                "",
-                cleanNote.isEmpty() ? label : cleanNote,
-                true,
-                baseWakeText);
-        String wakePrompt = CommandCoordinator.appendArtifactReference(
-                baseWakeText,
-                art,
-                "手机现场传图附件");
-        return evaluatePhotoUploadWake(art, wakePrompt, () ->
-                sendRoleDialogue(ctx, "@coordinator", wakePrompt, "", false));
-    }
-
-    private static JSONObject postArtifactBody(Context ctx, JSONObject body) {
-        if (body != null && !body.has("idempotencyKey")) {
-            try {
-                body.put("idempotencyKey", "art:" + UUID.randomUUID().toString());
-            } catch (Throwable ignored) {}
-        }
-        String ephemeralUsb = trimSlash(ConfigManager.getEphemeralUsbHubUrl());
-        String savedLan = trimSlash(ConfigManager.getHubUrl(ctx));
-        String base = !ephemeralUsb.isEmpty() ? ephemeralUsb : savedLan;
-        boolean tryingEphemeralUsb = !ephemeralUsb.isEmpty();
-        if (base.isEmpty()) {
-            String disc = discoverDesktopExoUrl(ctx);
-            if (isDiscoverySuccessText(disc)) {
-                base = trimSlash(ConfigManager.getEffectiveHubUrl(ctx));
-                tryingEphemeralUsb = !base.isEmpty() && ConfigManager.isUsbLoopbackUrl(base);
-            }
-        }
-        if (base.isEmpty()) {
-            JSONObject rev = tryReverseArtifactRelay(body);
-            if (rev != null) {
-                return rev;
-            }
-            return buildDialogueErrorJson("not_paired_with_desktop");
-        }
-        String token = ConfigManager.getHubToken(ctx);
-        String ws = ConfigManager.getHubWorkspace(ctx);
-        JSONObject directResp = null;
-        try {
-            directResp = postArtifactOnceWithWorkspaceHeal(ctx, base, token, ws, body);
-            int code = directResp.optInt("httpCode", 200);
-            if (code >= 200 && code < 300) {
-                markDesktopOnline();
-                return directResp;
-            }
-            if (code != 404 && code < 500) {
-                return directResp;
-            }
-            // HTTP 404 / 5xx 允许平滑降级走反向中继
-            JSONObject revOnHttpErr = tryReverseArtifactRelay(body, ConfigManager.getHubWorkspace(ctx));
-            if (revOnHttpErr != null) {
-                return revOnHttpErr;
-            }
-            return directResp;
-        } catch (IOException firstIoErr) {
-            if (tryingEphemeralUsb) {
-                ConfigManager.clearEphemeralUsbHubUrl();
-                if (!savedLan.isEmpty() && !savedLan.equals(base)) {
-                    try {
-                        JSONObject lanRes = postArtifactOnceWithWorkspaceHeal(
-                                ctx, savedLan, token, ConfigManager.getHubWorkspace(ctx), body);
-                        int lanCode = lanRes.optInt("httpCode", 200);
-                        if (lanCode >= 200 && lanCode < 300) {
-                            markDesktopOnline();
-                            return lanRes;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-            String disc = discoverDesktopExoUrl(ctx);
-            if (isDiscoverySuccessText(disc)) {
-                String newBase = trimSlash(ConfigManager.getEffectiveHubUrl(ctx));
-                String freshWs = ConfigManager.getHubWorkspace(ctx);
-                try {
-                    JSONObject retryRes = postArtifactOnceWithWorkspaceHeal(ctx, newBase, token, freshWs, body);
-                    int retryCode = retryRes.optInt("httpCode", 200);
-                    if (retryCode >= 200 && retryCode < 300) {
-                        return retryRes;
-                    }
-                    if (retryCode != 404 && retryCode < 500) {
-                        return retryRes;
-                    }
-                    JSONObject rev = tryReverseArtifactRelay(body, ConfigManager.getHubWorkspace(ctx));
-                    if (rev != null) return rev;
-                    return retryRes;
-                } catch (IOException retryIoErr) {
-                    JSONObject rev = tryReverseArtifactRelay(body, ConfigManager.getHubWorkspace(ctx));
-                    if (rev != null) {
-                        return rev;
-                    }
-                    String errMsg = retryIoErr.getMessage() != null ? retryIoErr.getMessage() : retryIoErr.getClass().getSimpleName();
-                    return buildDialogueErrorJson(errMsg);
-                } catch (Throwable retryErr) {
-                    String errMsg = retryErr.getMessage() != null ? retryErr.getMessage() : retryErr.getClass().getSimpleName();
-                    return buildDialogueErrorJson(errMsg);
-                }
-            }
-            JSONObject rev = tryReverseArtifactRelay(body, ConfigManager.getHubWorkspace(ctx));
-            if (rev != null) {
-                return rev;
-            }
-            String errMsg = firstIoErr.getMessage() != null ? firstIoErr.getMessage() : firstIoErr.getClass().getSimpleName();
-            return buildDialogueErrorJson(errMsg);
-        } catch (Throwable err) {
-            String errMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
-            return buildDialogueErrorJson(errMsg);
-        }
-    }
-
-    private static JSONObject postArtifactOnceWithWorkspaceHeal(
-            Context ctx, String base, String token, String ws, JSONObject body) throws Exception {
-        String urlStr = base + "/remote/mobile/artifact"
-                + (ws != null && !ws.isEmpty() ? ("?workspaceDir=" + encodeQueryParam(ws)) : "");
-        JSONObject res = postJsonWithHeaders(urlStr, token, body, 2500, 12000);
-        if (ws != null && !ws.isEmpty() && res.optInt("httpCode", 0) == 404) {
-            if (ctx != null) {
-                ConfigManager.saveHubConfig(ctx, null, null, "", null);
-            }
-            return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
-        }
-        return res;
+            Context ctx, String imageJpegB64, String label, String note) {
+        return ExoMobileFilesClient.uploadPhotoAndWakeCoordinator(ctx, imageJpegB64, label, note);
     }
 
     static JSONObject buildArtifactReverseRelayPayload(JSONObject body, String workspaceDir) {
-        String effectiveWs = (workspaceDir != null && !workspaceDir.trim().isEmpty())
-                ? workspaceDir.trim()
-                : (body != null ? body.optString("workspaceDir", "").trim() : "");
-        String relPath = appendWorkspaceQuery("/remote/mobile/artifact", effectiveWs);
-        JSONObject relayPayload = new JSONObject();
-        try {
-            relayPayload.put("path", relPath);
-            relayPayload.put("method", "POST");
-            relayPayload.put("body", body);
-            if (!effectiveWs.isEmpty()) {
-                relayPayload.put("workspaceDir", effectiveWs);
-            }
-            if (body != null) {
-                for (String k : new String[]{
-                        "idempotencyKey", "mimeType", "filename", "label", "note", "ticketId",
-                        "wakeCoordinator", "wakeText", "wakeTarget"
-                }) {
-                    if (body.has(k)) {
-                        relayPayload.put(k, body.opt(k));
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return relayPayload;
+        return ExoMobileFilesClient.buildArtifactReverseRelayPayload(body, workspaceDir);
     }
 
-    private static JSONObject tryReverseArtifactRelay(JSONObject body) {
-        return tryReverseArtifactRelay(body, body != null ? body.optString("workspaceDir", "") : "");
-    }
-
-    private static JSONObject tryReverseArtifactRelay(JSONObject body, String ws) {
-        if (!MobileCompanionServer.isRunning() || body == null) return null;
-        JSONObject relayPayload = buildArtifactReverseRelayPayload(body, ws);
-        JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 16000L);
-        return normalizeReverseDialogueResponse(revResp);
-    }
-
-    private static JSONObject postJsonWithHeaders(
+    static JSONObject postJsonWithHeaders(
             String urlStr,
             String token,
             JSONObject body,
@@ -3886,793 +2708,89 @@ public class ExoRemoteClient {
         HttpWireResponse resp = executeHttpRequest(
                 sAppContext, urlStr, "POST", headers,
                 body.toString().getBytes(StandardCharsets.UTF_8), connectTimeoutMs, readTimeoutMs);
-        return parseDialogueResponse(resp);
+        return ExoApprovalAndStatusClient.parseDialogueResponse(resp);
     }
 
     static String appendWorkspaceQuery(String relPath, String workspaceDir) {
-        if (relPath == null || relPath.isEmpty()) return "";
-        String cleanWs = workspaceDir != null ? workspaceDir.trim() : "";
-        if (cleanWs.isEmpty() || relPath.contains("workspaceDir=")) return relPath;
-        return relPath + (relPath.contains("?") ? "&" : "?") + "workspaceDir=" + encodeQueryParam(cleanWs);
+        return ExoApprovalAndStatusClient.appendWorkspaceQuery(relPath, workspaceDir);
     }
 
     static String stripWorkspaceQuery(String relPath) {
-        if (relPath == null || !relPath.contains("workspaceDir=")) return relPath;
-        String cleaned = relPath.replaceAll("([?&])workspaceDir=[^&]*&?", "$1");
-        if (cleaned.endsWith("?") || cleaned.endsWith("&")) {
-            cleaned = cleaned.substring(0, cleaned.length() - 1);
-        }
-        return cleaned;
+        return ExoApprovalAndStatusClient.stripWorkspaceQuery(relPath);
     }
 
     static String buildRoleDialogueGetPath(String target, String ticketId, int limit, String workspaceDir) {
-        int clampLimit = Math.max(1, Math.min(200, limit <= 0 ? 50 : limit));
-        StringBuilder pathSb = new StringBuilder("/remote/dialogue?limit=").append(clampLimit);
-        if (target != null && !target.trim().isEmpty()) {
-            pathSb.append("&target=").append(encodeQueryParam(target.trim()));
-        }
-        if (ticketId != null && !ticketId.trim().isEmpty()) {
-            pathSb.append("&ticketId=").append(encodeQueryParam(ticketId.trim()));
-        }
-        return appendWorkspaceQuery(pathSb.toString(), workspaceDir);
+        return ExoApprovalAndStatusClient.buildRoleDialogueGetPath(target, ticketId, limit, workspaceDir);
     }
 
     public static JSONObject sendRoleDialogue(
-            Context ctx,
-            String target,
-            String message,
-            String ticketId,
-            boolean urgent
-    ) {
-        captureAppContext(ctx);
-        if (ctx == null) return buildDialogueErrorJson("missing_context");
-        String msg = message != null ? message.trim() : "";
-        if (msg.isEmpty()) return buildDialogueErrorJson("empty_message");
-
-        String cleanTarget = target != null ? target.trim() : "";
-        String cleanTicket = ticketId != null ? ticketId.trim() : "";
-        String ws = ConfigManager.getHubWorkspace(ctx);
-        String idemKey = "dlg:" + UUID.randomUUID().toString();
-        String relPath = appendWorkspaceQuery("/remote/dialogue", ws);
-
-        JSONObject bodyPayload = new JSONObject();
-        try {
-            bodyPayload.put("target", cleanTarget);
-            bodyPayload.put("message", msg);
-            if (!cleanTicket.isEmpty()) bodyPayload.put("ticketId", cleanTicket);
-            if (!ws.isEmpty()) bodyPayload.put("workspaceDir", ws);
-            bodyPayload.put("urgent", urgent);
-            bodyPayload.put("actor", "shellmind");
-            bodyPayload.put("idempotencyKey", idemKey);
-        } catch (Throwable ignored) {}
-
-        JSONObject relayPayload = new JSONObject();
-        try {
-            relayPayload.put("path", relPath);
-            relayPayload.put("method", "POST");
-            relayPayload.put("body", bodyPayload);
-            relayPayload.put("target", cleanTarget);
-            relayPayload.put("message", msg);
-            if (!cleanTicket.isEmpty()) relayPayload.put("ticketId", cleanTicket);
-            if (!ws.isEmpty()) relayPayload.put("workspaceDir", ws);
-            relayPayload.put("urgent", urgent);
-            relayPayload.put("actor", "shellmind");
-            relayPayload.put("idempotencyKey", idemKey);
-        } catch (Throwable ignored) {}
-
-        return executeDialogueWithFallback(ctx, "POST", relPath, bodyPayload, relayPayload);
+            Context ctx, String target, String message, String ticketId, boolean urgent) {
+        return ExoApprovalAndStatusClient.sendRoleDialogue(ctx, target, message, ticketId, urgent);
     }
 
-    public static JSONObject fetchRoleDialogue(
-            Context ctx,
-            String target,
-            String ticketId,
-            int limit
-    ) {
-        captureAppContext(ctx);
-        if (ctx == null) return buildDialogueErrorJson("missing_context");
-
-        String ws = ConfigManager.getHubWorkspace(ctx);
-        String relPath = buildRoleDialogueGetPath(target, ticketId, limit, ws);
-
-        JSONObject relayPayload = new JSONObject();
-        try {
-            relayPayload.put("path", relPath);
-            relayPayload.put("method", "GET");
-            if (!ws.isEmpty()) relayPayload.put("workspaceDir", ws);
-        } catch (Throwable ignored) {}
-
-        return executeDialogueWithFallback(ctx, "GET", relPath, null, relayPayload);
+    public static JSONObject fetchRoleDialogue(Context ctx, String target, String ticketId, int limit) {
+        return ExoApprovalAndStatusClient.fetchRoleDialogue(ctx, target, ticketId, limit);
     }
 
     static JSONObject buildApprovePayload(String approvalId, boolean approved, String idempotencyKey) {
-        String cleanId = approvalId != null ? approvalId.trim() : "";
-        String decision = approved ? "approve" : "reject";
-        String idem = (idempotencyKey != null && !idempotencyKey.trim().isEmpty())
-                ? idempotencyKey.trim()
-                : ("apr:" + UUID.randomUUID().toString());
-        JSONObject bodyPayload = new JSONObject();
-        try {
-            bodyPayload.put("approvalId", cleanId);
-            bodyPayload.put("decision", decision);
-            bodyPayload.put("approved", approved);
-            bodyPayload.put("idempotencyKey", idem);
-        } catch (Throwable ignored) {}
-        return bodyPayload;
+        return ExoApprovalAndStatusClient.buildApprovePayload(approvalId, approved, idempotencyKey);
     }
 
     public static boolean isApprovalExpiredOrMissing(JSONObject resp) {
-        if (resp == null) return false;
-        if (resp.optBoolean("expired", false)) return true;
-        if (resp.has("found") && !resp.optBoolean("found", true)) return true;
-        JSONObject dataObj = resp.optJSONObject("data");
-        if (dataObj != null) {
-            if (dataObj.optBoolean("expired", false)) return true;
-            if (dataObj.has("found") && !dataObj.optBoolean("found", true)) return true;
-        }
-        int code = resp.optInt("httpCode", 200);
-        if (code == 404 || code == 410) return true;
-        String combined = (resp.optString("status", "") + " "
-                + resp.optString("error", "") + " "
-                + resp.optString("code", "") + " "
-                + resp.optString("message", "") + " "
-                + (dataObj != null ? (dataObj.optString("status", "") + " " + dataObj.optString("error", "")) : ""))
-                .toLowerCase(java.util.Locale.ROOT);
-        return combined.contains("expired")
-                || combined.contains("not_found")
-                || combined.contains("not found")
-                || combined.contains("已过期")
-                || combined.contains("超时")
-                || combined.contains("不存在");
+        return ExoApprovalAndStatusClient.isApprovalExpiredOrMissing(resp);
     }
 
     public static JSONObject approveRemoteAction(Context ctx, String approvalId, boolean approved) {
-        captureAppContext(ctx);
-        if (ctx == null) return buildDialogueErrorJson("missing_context");
-        String cleanId = approvalId != null ? approvalId.trim() : "";
-        if (cleanId.isEmpty()) return buildDialogueErrorJson("missing_approval_id");
-        String decision = approved ? "approve" : "reject";
-        String idemKey = "apr:" + UUID.randomUUID().toString();
-
-        JSONObject bodyPayload = buildApprovePayload(cleanId, approved, idemKey);
-
-        JSONObject relayPayload = new JSONObject();
-        try {
-            relayPayload.put("path", "/remote/approve");
-            relayPayload.put("method", "POST");
-            relayPayload.put("body", bodyPayload);
-            relayPayload.put("approvalId", cleanId);
-            relayPayload.put("decision", decision);
-            relayPayload.put("approved", approved);
-            relayPayload.put("idempotencyKey", idemKey);
-        } catch (Throwable ignored) {}
-
-        return executeDialogueWithFallback(ctx, "POST", "/remote/approve", bodyPayload, relayPayload);
+        return ExoApprovalAndStatusClient.approveRemoteAction(ctx, approvalId, approved);
     }
 
     public static void approveRemoteActionAsync(Context ctx, String approvalId, boolean approved) {
-        approveRemoteActionAsync(ctx, approvalId, approved, null);
+        ExoApprovalAndStatusClient.approveRemoteActionAsync(ctx, approvalId, approved, null);
     }
 
     public static void approveRemoteActionAsync(
             Context ctx, String approvalId, boolean approved, ApprovalActionCallback callback) {
-        if (ctx == null || approvalId == null || approvalId.trim().isEmpty()) return;
-        final Context appCtx = ctx.getApplicationContext();
-        final String cleanId = approvalId.trim();
-        Thread t = new Thread(() -> {
-            JSONObject resp = approveRemoteAction(appCtx, cleanId, approved);
-            boolean expired = isApprovalExpiredOrMissing(resp);
-            boolean ok = resp != null && resp.optBoolean("ok", false) && !expired;
-            if (ok) {
-                CommandCoordinator.dismissApprovalAlert(appCtx, cleanId, approved);
-                OverlayHudManager.updateStatus(appCtx,
-                        approved ? "已批准电脑执行" : "已拒绝并拦截执行",
-                        approved ? "电脑端将继续处理…" : "已拦截本次高危操作");
-            } else if (expired) {
-                CommandCoordinator.dismissApprovalAlert(appCtx, cleanId, approved);
-                OverlayHudManager.updateStatus(appCtx, "审批已超时", "正在自动处理或清理过期审批…");
-            } else {
-                String err = resp != null ? resp.optString("error", "请求未成功") : "请求未成功";
-                OverlayHudManager.updateStatus(appCtx, "审批发送异常", err);
-            }
-            if (callback != null) {
-                try {
-                    callback.onApprovalResult(resp, expired);
-                } catch (Throwable ignored) {}
-            }
-        }, "sm_exo_approve_" + cleanId.substring(0, Math.min(8, cleanId.length())));
-        t.setDaemon(true);
-        t.start();
+        ExoApprovalAndStatusClient.approveRemoteActionAsync(ctx, approvalId, approved, callback);
     }
 
     static JSONObject buildFetchRemoteReplyRelayPayload(String requestId) {
-        String cleanReqId = requestId != null ? requestId.trim() : "";
-        String relPath = "/remote/replies?requestId=" + encodeQueryParam(cleanReqId);
-        JSONObject relayPayload = new JSONObject();
-        try {
-            relayPayload.put("path", relPath);
-            relayPayload.put("method", "GET");
-            relayPayload.put("requestId", cleanReqId);
-        } catch (Throwable ignored) {}
-        return relayPayload;
+        return ExoApprovalAndStatusClient.buildFetchRemoteReplyRelayPayload(requestId);
     }
 
     public static JSONObject fetchRemoteReply(Context ctx, String requestId) {
-        captureAppContext(ctx);
-        if (ctx == null) return buildDialogueErrorJson("missing_context");
-        String cleanReqId = requestId != null ? requestId.trim() : "";
-        if (cleanReqId.isEmpty()) return buildDialogueErrorJson("missing_request_id");
-
-        String relPath = "/remote/replies?requestId=" + encodeQueryParam(cleanReqId);
-        JSONObject relayPayload = buildFetchRemoteReplyRelayPayload(cleanReqId);
-
-        return executeDialogueWithFallback(ctx, "GET", relPath, null, relayPayload);
+        return ExoApprovalAndStatusClient.fetchRemoteReply(ctx, requestId);
     }
 
     public static void watchPendingReplyAsync(Context app, String requestId) {
-        captureAppContext(app);
-        if (app == null || requestId == null || requestId.trim().isEmpty()) return;
-        final Context appCtx = app.getApplicationContext();
-        final String cleanReqId = requestId.trim();
-        if (CommandCoordinator.isDesktopRequestDelivered(cleanReqId)) return;
-        if (!ACTIVE_REPLY_WATCHERS.add(cleanReqId)) return;
-
-        Thread t = new Thread(() -> {
-            long startMs = System.currentTimeMillis();
-            long deadlineMs = startMs + 5L * 60L * 1000L;
-            String lastProgressStep = "";
-            try {
-                while (!CommandCoordinator.isDesktopRequestDelivered(cleanReqId)) {
-                    long now = System.currentTimeMillis();
-                    if (now >= deadlineMs) break;
-                    long sleepMs = (now - startMs < 30_000L) ? 2500L : 4000L;
-                    try {
-                        Thread.sleep(sleepMs);
-                    } catch (InterruptedException ie) {
-                        break;
-                    }
-                    if (CommandCoordinator.isDesktopRequestDelivered(cleanReqId)) break;
-
-                    JSONObject resp = fetchRemoteReply(appCtx, cleanReqId);
-                    if (resp == null || !resp.optBoolean("ok", false)) continue;
-
-                    JSONObject item = resp.optJSONObject("item");
-                    if (item == null) {
-                        JSONArray items = resp.optJSONArray("items");
-                        if (items != null && items.length() > 0) {
-                            for (int i = 0; i < items.length(); i++) {
-                                JSONObject cand = items.optJSONObject(i);
-                                if (cand != null && (cleanReqId.equals(cand.optString("requestId", "")) || items.length() == 1)) {
-                                    item = cand;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    JSONObject src = item != null ? item : resp;
-                    String status = firstNonEmpty(
-                            src.optString("status", ""),
-                            resp.optString("status", "")).toLowerCase(java.util.Locale.ROOT);
-                    boolean isPendingStatus = "pending".equals(status)
-                            || (status.isEmpty() && src.optBoolean("pending", resp.optBoolean("pending", false)));
-                    if (isPendingStatus) {
-                        String progressText = firstNonEmpty(
-                                src.optString("progressText", ""),
-                                src.optString("stepText", ""),
-                                resp.optString("progressText", ""),
-                                resp.optString("stepText", ""));
-                        String pendingApprovalId = firstNonEmpty(
-                                src.optString("approvalId", ""),
-                                resp.optString("approvalId", ""));
-                        String progressKey = progressText + "|" + pendingApprovalId;
-                        if ((!progressText.isEmpty() || !pendingApprovalId.isEmpty())
-                                && !progressKey.equals(lastProgressStep)) {
-                            lastProgressStep = progressKey;
-                            String mobileSessionId = firstNonEmpty(
-                                    src.optString("mobileSessionId", ""),
-                                    resp.optString("mobileSessionId", ""));
-                            boolean backgroundAppActive = src.has("backgroundAppActive")
-                                    ? src.optBoolean("backgroundAppActive", false)
-                                    : resp.optBoolean("backgroundAppActive", false);
-                            String appName = firstNonEmpty(
-                                    src.optString("appName", ""),
-                                    resp.optString("appName", ""));
-                            String approvalSummary = firstNonEmpty(
-                                    src.optString("approvalSummary", ""),
-                                    resp.optString("approvalSummary", ""),
-                                    progressText);
-                            String humanReason = firstNonEmpty(
-                                    src.optString("humanReason", ""),
-                                    resp.optString("humanReason", ""),
-                                    approvalSummary);
-                            String riskLevel = firstNonEmpty(
-                                    src.optString("riskLevel", ""),
-                                    resp.optString("riskLevel", ""));
-                            String stepReached = firstNonEmpty(
-                                    src.optString("stepReached", ""),
-                                    resp.optString("stepReached", ""),
-                                    progressText);
-                            CommandCoordinator.onDesktopProgress(
-                                    appCtx, cleanReqId, mobileSessionId, progressText, backgroundAppActive, appName,
-                                    pendingApprovalId, approvalSummary, humanReason, riskLevel, stepReached);
-                        }
-                    } else if ("done".equals(status) || "error".equals(status) || "input_required".equals(status)) {
-                        boolean replyOk = "done".equals(status) && src.optBoolean("ok", true);
-                        String mobileSessionId = firstNonEmpty(
-                                src.optString("mobileSessionId", ""),
-                                resp.optString("mobileSessionId", ""));
-                        String reply = firstNonEmpty(
-                                src.optString("reply", ""),
-                                src.optString("answer", ""),
-                                src.optString("summary", ""),
-                                src.optString("message", ""),
-                                resp.optString("reply", ""),
-                                resp.optString("answer", ""));
-                        String model = firstNonEmpty(
-                                src.optString("model", ""),
-                                resp.optString("model", ""));
-                        String tier = firstNonEmpty(
-                                src.optString("tier", ""),
-                                src.optString("effectiveTier", ""),
-                                resp.optString("tier", ""));
-                        String sessionScope = firstNonEmpty(
-                                src.optString("sessionScope", ""),
-                                resp.optString("sessionScope", ""));
-                        String error = firstNonEmpty(
-                                src.optString("error", ""),
-                                resp.optString("error", ""));
-                        String failureKind = firstNonEmpty(
-                                src.optString("failureKind", ""),
-                                resp.optString("failureKind", ""));
-                        String stepReached = firstNonEmpty(
-                                src.optString("stepReached", ""),
-                                resp.optString("stepReached", ""));
-                        String humanReason = firstNonEmpty(
-                                src.optString("humanReason", ""),
-                                resp.optString("humanReason", ""));
-                        String handoffPackage = extractHandoffPackage(appCtx, src, resp);
-                        String approvalId = firstNonEmpty(
-                                src.optString("approvalId", ""),
-                                resp.optString("approvalId", ""));
-                        if (!replyOk || "input_required".equals(status) || "error".equals(status)
-                                || !failureKind.isEmpty() || !approvalId.isEmpty()) {
-                            failureKind = CommandCoordinator.normalizeFailureKind(
-                                    failureKind, approvalId, handoffPackage);
-                            if ("input_required".equals(status) && reply.isEmpty() && humanReason.isEmpty()) {
-                                reply = !error.isEmpty() ? error : "电脑端需要您进一步确认或接手，请选择下方通道处理。";
-                            }
-                        }
-                        CommandCoordinator.onDesktopAsyncReply(
-                                appCtx, cleanReqId, mobileSessionId, replyOk, reply, model, tier, sessionScope, error,
-                                failureKind, stepReached, humanReason, handoffPackage, approvalId);
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                ACTIVE_REPLY_WATCHERS.remove(cleanReqId);
-            }
-        }, "sm_exo_reply_watcher_" + cleanReqId.substring(0, Math.min(8, cleanReqId.length())));
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private static JSONObject executeDialogueWithFallback(
-            Context ctx,
-            String method,
-            String relPath,
-            JSONObject postBody,
-            JSONObject relayPayload
-    ) {
-        String ephemeralUsb = trimSlash(ConfigManager.getEphemeralUsbHubUrl());
-        String savedLan = trimSlash(ConfigManager.getHubUrl(ctx));
-        String base = !ephemeralUsb.isEmpty() ? ephemeralUsb : savedLan;
-        boolean tryingEphemeralUsb = !ephemeralUsb.isEmpty();
-        if (base.isEmpty()) {
-            String disc = discoverDesktopExoUrl(ctx);
-            if (isDiscoverySuccessText(disc)) {
-                base = trimSlash(ConfigManager.getEffectiveHubUrl(ctx));
-                tryingEphemeralUsb = !base.isEmpty() && ConfigManager.isUsbLoopbackUrl(base);
-            }
-        }
-        if (base.isEmpty()) {
-            if (MobileCompanionServer.isRunning() && relayPayload != null) {
-                JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 10000L);
-                JSONObject normalized = normalizeReverseDialogueResponse(revResp);
-                if (normalized != null) {
-                    return normalized;
-                }
-            }
-            return buildDialogueErrorJson("not_paired_with_desktop");
-        }
-        String token = ConfigManager.getHubToken(ctx);
-        JSONObject directResp = null;
-        Throwable firstErr = null;
-        try {
-            directResp = requestDialogueOnce(base + relPath, method, token, postBody);
-            if (directResp.optInt("httpCode", 0) == 404 && relPath.contains("workspaceDir=")) {
-                String strippedPath = stripWorkspaceQuery(relPath);
-                if (ctx != null) {
-                    ConfigManager.saveHubConfig(ctx, null, null, "", null);
-                }
-                JSONObject cleanedBody = postBody;
-                if (postBody != null && postBody.has("workspaceDir")) {
-                    try {
-                        cleanedBody = new JSONObject(postBody.toString());
-                        cleanedBody.remove("workspaceDir");
-                    } catch (Throwable ignored) {}
-                }
-                directResp = requestDialogueOnce(base + strippedPath, method, token, cleanedBody);
-                if (relayPayload != null) {
-                    try {
-                        relayPayload.put("path", strippedPath);
-                        relayPayload.remove("workspaceDir");
-                    } catch (Throwable ignored) {}
-                }
-            }
-            int code = directResp.optInt("httpCode", 200);
-            if (code >= 200 && code < 300) {
-                markDesktopOnline();
-                return directResp;
-            }
-            // Allow graceful reverse-relay fallback on HTTP 404 or 5xx (or client transport failure)
-            if (code != 404 && code < 500) {
-                return directResp;
-            }
-        } catch (Throwable err) {
-            firstErr = err;
-            if (tryingEphemeralUsb) {
-                ConfigManager.clearEphemeralUsbHubUrl();
-                if (!savedLan.isEmpty() && !savedLan.equals(base)) {
-                    try {
-                        JSONObject lanResp = requestDialogueOnce(savedLan + relPath, method, token, postBody);
-                        int lanCode = lanResp.optInt("httpCode", 200);
-                        if (lanCode >= 200 && lanCode < 300) {
-                            markDesktopOnline();
-                            return lanResp;
-                        }
-                        directResp = lanResp;
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        if (firstErr != null || (directResp != null && directResp.optInt("httpCode", 0) >= 500)) {
-            String disc = discoverDesktopExoUrl(ctx);
-            if (isDiscoverySuccessText(disc)) {
-                String newBase = trimSlash(ConfigManager.getEffectiveHubUrl(ctx));
-                if (!newBase.isEmpty() && !newBase.equals(base)) {
-                    try {
-                        JSONObject retryResp = requestDialogueOnce(newBase + relPath, method, token, postBody);
-                        int retryCode = retryResp.optInt("httpCode", 200);
-                        if (retryCode >= 200 && retryCode < 300) {
-                            return retryResp;
-                        }
-                        directResp = retryResp;
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        if (MobileCompanionServer.isRunning() && relayPayload != null) {
-            JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 10000L);
-            JSONObject normalized = normalizeReverseDialogueResponse(revResp);
-            if (normalized != null) {
-                return normalized;
-            }
-        }
-        if (directResp != null) {
-            return directResp;
-        }
-        String errMsg = (firstErr != null && firstErr.getMessage() != null)
-                ? firstErr.getMessage()
-                : (firstErr != null ? firstErr.getClass().getSimpleName() : "request_failed");
-        return buildDialogueErrorJson(errMsg);
-    }
-
-    private static JSONObject requestDialogueOnce(
-            String urlStr,
-            String method,
-            String token,
-            JSONObject postBody
-    ) throws Exception {
-        Map<String, String> headers = new LinkedHashMap<>();
-        if (token != null && !token.isEmpty()) {
-            headers.put("Authorization", "Bearer " + token);
-        }
-        byte[] payloadBytes = null;
-        if (!"GET".equals(method) && postBody != null) {
-            headers.put("Content-Type", "application/json; charset=UTF-8");
-            headers.put("x-workbench-remote", "1");
-            payloadBytes = postBody.toString().getBytes(StandardCharsets.UTF_8);
-        }
-        HttpWireResponse resp = executeHttpRequest(
-                sAppContext, urlStr, method, headers, payloadBytes,
-                2200, "GET".equals(method) ? 6000 : 8000);
-        return parseDialogueResponse(resp);
+        ExoApprovalAndStatusClient.watchPendingReplyAsync(app, requestId);
     }
 
     static JSONObject normalizeReverseDialogueResponse(JSONObject revResp) {
-        if (revResp == null) return null;
-        JSONObject dataObj = revResp.optJSONObject("data");
-        boolean outerOk = !revResp.has("ok") || revResp.optBoolean("ok", true);
-        boolean dataOk = dataObj == null || !dataObj.has("ok") || dataObj.optBoolean("ok", true);
-        Object rawStatus = revResp.opt("status");
-        int status = (rawStatus instanceof Number)
-                ? ((Number) rawStatus).intValue()
-                : (outerOk && dataOk ? 200 : 500);
-        boolean ok = outerOk && dataOk && status < 400;
-
-        JSONObject out = new JSONObject();
-        if (dataObj != null) {
-            java.util.Iterator<String> it = dataObj.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                try {
-                    out.put(k, dataObj.get(k));
-                } catch (Throwable ignored) {}
-            }
-        }
-        // 全字段零丢失透传顶层业务字段（跳过中继信封内部字段 reqId/data 与数字态 HTTP status）
-        java.util.Iterator<String> topKeys = revResp.keys();
-        while (topKeys.hasNext()) {
-            String k = topKeys.next();
-            if ("data".equals(k) || "reqId".equals(k) || "ok".equals(k)) continue;
-            if ("status".equals(k) && !(revResp.opt(k) instanceof String)) continue;
-            if (!out.has(k)) {
-                try {
-                    out.put(k, revResp.get(k));
-                } catch (Throwable ignored) {}
-            }
-        }
-        try {
-            out.put("ok", ok);
-            out.put("httpCode", status);
-            out.put("viaReverseRelay", true);
-            if (!ok && !out.has("error")) {
-                String errTxt = firstNonEmpty(
-                        revResp.optString("error", ""),
-                        dataObj != null ? dataObj.optString("error", "") : "",
-                        revResp.optString("reply", ""),
-                        dataObj != null ? dataObj.optString("reply", "") : "",
-                        "HTTP " + status);
-                out.put("error", errTxt);
-            }
-        } catch (Throwable ignored) {}
-        return out;
-    }
-
-    private static JSONObject buildDialogueErrorJson(String message) {
-        JSONObject err = new JSONObject();
-        try {
-            err.put("ok", false)
-                    .put("httpCode", -1)
-                    .put("error", message != null ? message : "unknown");
-        } catch (Throwable ignored) {}
-        return err;
-    }
-
-    private static JSONObject parseDialogueResponse(HttpWireResponse resp) throws Exception {
-        int code = resp.code;
-        boolean isSuccess = code >= 200 && code < 300;
-        String body = resp.body;
-        JSONObject out = null;
-        if (!body.isEmpty()) {
-            try {
-                out = new JSONObject(body);
-            } catch (Throwable ignored) {}
-        }
-        if (out == null) {
-            out = new JSONObject();
-            if (!body.isEmpty()) {
-                out.put(isSuccess ? "body" : "error", body);
-            }
-        }
-        if (!out.has("ok")) {
-            out.put("ok", isSuccess);
-        } else if (!isSuccess) {
-            out.put("ok", false);
-        }
-        out.put("httpCode", code);
-        if (!isSuccess && !out.has("error")) {
-            out.put("error", body.isEmpty() ? ("HTTP " + code) : body);
-        }
-        return out;
+        return ExoApprovalAndStatusClient.normalizeReverseDialogueResponse(revResp);
     }
 
     static long extractStateLatestSeq(JSONObject state, long fallbackSeq) {
-        if (state == null) return fallbackSeq;
-        if (state.has("latestSeq") && !state.isNull("latestSeq")) {
-            return state.optLong("latestSeq", fallbackSeq);
-        }
-        JSONObject board = state.optJSONObject("board");
-        if (board != null && board.has("latestSeq") && !board.isNull("latestSeq")) {
-            return board.optLong("latestSeq", fallbackSeq);
-        }
-        if (state.has("seq") && !state.isNull("seq")) {
-            return state.optLong("seq", fallbackSeq);
-        }
-        return fallbackSeq;
+        return ExoApprovalAndStatusClient.extractStateLatestSeq(state, fallbackSeq);
     }
 
     static String extractEventKind(JSONObject ev) {
-        if (ev == null) return "";
-        return firstNonEmpty(
-                ev.optString("kind", ""),
-                ev.optString("topic", ""),
-                ev.optString("type", ""));
-    }
-
-    private static int readCountOrArrayLength(JSONObject obj, String key, int fallback) {
-        if (obj == null || key == null || !obj.has(key) || obj.isNull(key)) return fallback;
-        Object raw = obj.opt(key);
-        if (raw instanceof Number) return Math.max(0, ((Number) raw).intValue());
-        if (raw instanceof JSONArray) return ((JSONArray) raw).length();
-        if (raw instanceof String) {
-            try {
-                return Math.max(0, Integer.parseInt(((String) raw).trim()));
-            } catch (Throwable ignored) {}
-        }
-        return fallback;
+        return ExoApprovalAndStatusClient.extractEventKind(ev);
     }
 
     public static List<JSONObject> extractPendingApprovals(JSONObject state) {
-        List<JSONObject> out = new ArrayList<>();
-        if (state == null) return out;
-        Set<String> seenIds = new LinkedHashSet<>();
-        JSONObject board = state.optJSONObject("board");
-        JSONArray[] sources = new JSONArray[]{
-                state.optJSONArray("pendingApprovals"),
-                board != null ? board.optJSONArray("pendingApprovals") : null,
-                state.optJSONArray("approvals")
-        };
-        for (JSONArray arr : sources) {
-            if (arr == null) continue;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject item = arr.optJSONObject(i);
-                if (item == null) continue;
-                String status = item.optString("status", "").trim().toLowerCase(java.util.Locale.ROOT);
-                if ("approved".equals(status) || "rejected".equals(status)
-                        || "expired".equals(status) || "resolved".equals(status)
-                        || "closed".equals(status) || "decided".equals(status)) {
-                    continue;
-                }
-                String aid = firstNonEmpty(item.optString("approvalId", ""), item.optString("id", ""));
-                if (aid.isEmpty()) continue;
-                if (seenIds.add(aid)) {
-                    out.add(item);
-                }
-            }
-        }
-        return out;
+        return ExoApprovalAndStatusClient.extractPendingApprovals(state);
     }
 
     public static RemoteStateSnapshot parseRemoteState(JSONObject state) {
-        if (state == null) {
-            return new RemoteStateSnapshot(0L, "", 0, 0, 0, 0, 0, false,
-                    Collections.emptyList(), Collections.emptyList(),
-                    Collections.emptyList(), Collections.emptyList());
-        }
-        long seq = extractStateLatestSeq(state, 0L);
-        JSONObject board = state.optJSONObject("board");
-
-        String workspaceName = firstNonEmpty(
-                board != null ? board.optString("workspaceName", "") : "",
-                state.optString("workspaceName", ""),
-                state.optString("desktopName", ""),
-                state.optString("hostName", ""));
-
-        int backlog = readCountOrArrayLength(board, "backlog", readCountOrArrayLength(state, "backlog", -1));
-        int inProgress = readCountOrArrayLength(board, "inProgress", readCountOrArrayLength(state, "inProgress", -1));
-        int inReview = readCountOrArrayLength(board, "inReview", readCountOrArrayLength(state, "inReview", -1));
-        int done = readCountOrArrayLength(board, "done", readCountOrArrayLength(state, "done", -1));
-
-        int busyWorkers = readCountOrArrayLength(board, "busyWorkers", readCountOrArrayLength(state, "busyWorkers", -1));
-        if (busyWorkers < 0) {
-            JSONArray legacyWorkers = state.optJSONArray("workers");
-            if (legacyWorkers == null) legacyWorkers = state.optJSONArray("members");
-            if (legacyWorkers == null && state.optJSONObject("swarm") != null) {
-                legacyWorkers = state.optJSONObject("swarm").optJSONArray("members");
-            }
-            busyWorkers = legacyWorkers != null ? legacyWorkers.length() : 0;
-        }
-
-        boolean hasBoardSummary = board != null
-                || backlog >= 0 || inProgress >= 0 || inReview >= 0 || done >= 0;
-
-        List<JSONObject> activeTickets = new ArrayList<>();
-        JSONArray ticketArr = board != null ? board.optJSONArray("activeTickets") : null;
-        if (ticketArr == null) ticketArr = state.optJSONArray("activeTickets");
-        if (ticketArr == null) ticketArr = state.optJSONArray("tickets");
-        if (ticketArr == null) ticketArr = state.optJSONArray("tasks");
-        if (ticketArr != null) {
-            for (int i = 0; i < ticketArr.length(); i++) {
-                JSONObject t = ticketArr.optJSONObject(i);
-                if (t != null) activeTickets.add(t);
-            }
-        }
-
-        List<JSONObject> pendingQuestions = extractPendingQuestions(state);
-        List<JSONObject> pendingApprovals = extractPendingApprovals(state);
-
-        List<JSONObject> recentEvents = new ArrayList<>();
-        JSONArray eventsArr = state.optJSONArray("events");
-        if (eventsArr != null) {
-            for (int i = 0; i < eventsArr.length(); i++) {
-                JSONObject ev = eventsArr.optJSONObject(i);
-                if (ev != null) recentEvents.add(ev);
-            }
-        }
-
-        return new RemoteStateSnapshot(
-                seq,
-                workspaceName,
-                Math.max(0, backlog),
-                Math.max(0, inProgress),
-                Math.max(0, inReview),
-                Math.max(0, done),
-                Math.max(0, busyWorkers),
-                hasBoardSummary,
-                activeTickets,
-                pendingQuestions,
-                pendingApprovals,
-                recentEvents
-        );
+        return ExoApprovalAndStatusClient.parseRemoteState(state);
     }
 
     static List<JSONObject> extractPendingQuestions(JSONObject state) {
-        List<JSONObject> out = new ArrayList<>();
-        if (state == null) return out;
-        Set<String> seenIds = new LinkedHashSet<>();
-        JSONObject board = state.optJSONObject("board");
-
-        JSONObject[] openCandidates = new JSONObject[]{
-                state.optJSONObject("openQuestion"),
-                board != null ? board.optJSONObject("openQuestion") : null
-        };
-        for (JSONObject q : openCandidates) {
-            if (q == null) continue;
-            String qid = firstNonEmpty(q.optString("questionId", ""), q.optString("id", ""));
-            if (!qid.isEmpty() && !seenIds.add(qid)) continue;
-            out.add(q);
-        }
-
-        JSONArray[] questionArrays = new JSONArray[]{
-                board != null ? board.optJSONArray("questions") : null,
-                state.optJSONArray("questions")
-        };
-        for (JSONArray questions : questionArrays) {
-            if (questions == null) continue;
-            for (int i = 0; i < questions.length(); i++) {
-                JSONObject qi = questions.optJSONObject(i);
-                if (qi == null) continue;
-                String status = qi.optString("status", "").trim().toLowerCase(java.util.Locale.ROOT);
-                if ("answered".equals(status) || "resolved".equals(status) || "closed".equals(status)) continue;
-                String qid = firstNonEmpty(qi.optString("questionId", ""), qi.optString("id", ""));
-                if (!qid.isEmpty() && !seenIds.add(qid)) continue;
-                out.add(qi);
-            }
-        }
-        if (out.isEmpty()) {
-            JSONArray events = state.optJSONArray("events");
-            if (events != null) {
-                for (int i = events.length() - 1; i >= 0; i--) {
-                    JSONObject ev = events.optJSONObject(i);
-                    if (ev == null) continue;
-                    String evKind = extractEventKind(ev);
-                    if ("question.opened".equals(evKind) || "question_opened".equals(evKind)) {
-                        out.add(ev.optJSONObject("payload") != null ? ev.optJSONObject("payload") : ev);
-                        break;
-                    }
-                }
-            }
-        }
-        return out;
+        return ExoApprovalAndStatusClient.extractPendingQuestions(state);
     }
 
-    private static JSONObject extractOpenQuestion(JSONObject state) {
-        List<JSONObject> list = extractPendingQuestions(state);
-        return list.isEmpty() ? null : list.get(0);
+    static JSONObject extractOpenQuestion(JSONObject state) {
+        return ExoApprovalAndStatusClient.extractOpenQuestion(state);
     }
 
     private static boolean looksLikeAndroidPackageName(String raw) {
@@ -4699,7 +2817,9 @@ public class ExoRemoteClient {
                     return slashIdx > 0 ? direct.substring(0, slashIdx) : direct;
                 }
                 return extractHandoffPackage(ctx, parsed);
-            } catch (Throwable ignored) {}
+            } catch (Throwable err) {
+                logWarn("CoreNet", "parseHandoffJson", err);
+            }
         }
         if (looksLikeAndroidPackageName(trimmed)) {
             int slashIdx = trimmed.indexOf('/');
@@ -4728,7 +2848,9 @@ public class ExoRemoteClient {
             } else if (rawTarget instanceof String) {
                 String ts = ((String) rawTarget).trim();
                 if (ts.startsWith("{")) {
-                    try { targetObj = new JSONObject(ts); } catch (Throwable ignored) {}
+                    try { targetObj = new JSONObject(ts); } catch (Throwable err) {
+     logWarn("CoreNet", "networkOrJsonOp_6", err);
+ }
                 } else if (looksLikeAndroidPackageName(ts)) {
                     return ts;
                 } else if (!ts.isEmpty() && fallbackAppName.isEmpty()) {
@@ -4793,7 +2915,9 @@ public class ExoRemoteClient {
                                     parsed.optString("app", ""),
                                     p);
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable err) {
+                        logWarn("CoreNet", "networkOrJsonOp_7", err);
+                    }
                 } else if (looksLikeAndroidPackageName(rawStr)) {
                     int slashIdx = rawStr.indexOf('/');
                     return slashIdx > 0 ? rawStr.substring(0, slashIdx) : rawStr;
@@ -4834,163 +2958,10 @@ public class ExoRemoteClient {
     }
 
     static PairingParseResult parsePairingPayload(String rawInput) {
-        if (rawInput == null || rawInput.trim().isEmpty()) {
-            return new PairingParseResult(false, "", "", "", "", "", "", null, "输入内容为空");
-        }
-        String trimmed = rawInput.trim();
-        if (trimmed.matches("^\\d{6}$")) {
-            return new PairingParseResult(true, "pairing_code", "", "", "", "", trimmed, null, "");
-        }
-
-        // 1. JSON payload from dsh-exoskeleton / companion pair
-        if (trimmed.startsWith("{")) {
-            try {
-                JSONObject j = new JSONObject(trimmed);
-                String rawUrl = firstNonEmpty(
-                        j.optString("hubUrl", ""),
-                        j.optString("apiBase", ""),
-                        j.optString("url", ""),
-                        j.optString("companionUrl", ""));
-                String hubToken = firstNonEmpty(
-                        j.optString("hubToken", ""),
-                        j.optString("token", ""),
-                        j.optString("bearerToken", ""));
-                String workspace = firstNonEmpty(
-                        j.optString("workspaceDir", ""),
-                        j.optString("workspace", ""));
-                String desktopName = j.optString("desktopName", "").trim();
-                String pairingCode = firstNonEmpty(
-                        j.optString("pairingCode", ""),
-                        j.optString("code", ""));
-                Set<String> cands = new LinkedHashSet<>();
-                String normPrimary = normalizeExoBaseUrl(rawUrl);
-                if (!normPrimary.isEmpty()) cands.add(normPrimary);
-                for (String arrKey : new String[]{"hubUrls", "candidateUrls", "urls"}) {
-                    JSONArray arr = j.optJSONArray(arrKey);
-                    if (arr != null) {
-                        for (int i = 0; i < arr.length(); i++) {
-                            String norm = normalizeExoBaseUrl(arr.optString(i, ""));
-                            if (!norm.isEmpty()) cands.add(norm);
-                        }
-                    }
-                }
-                if (normPrimary.isEmpty() && !cands.isEmpty()) {
-                    normPrimary = cands.iterator().next();
-                }
-                if (normPrimary.isEmpty() && hubToken.isEmpty() && cands.isEmpty() && pairingCode.isEmpty()) {
-                    return new PairingParseResult(false, "json", "", "", "", "", "", null, "配对内容里未找到有效的电脑连接地址或密钥");
-                }
-                return new PairingParseResult(true, "json", normPrimary, hubToken, workspace, desktopName,
-                        pairingCode, new ArrayList<>(cands), "");
-            } catch (Throwable ignored) {}
-        }
-
-        // 2. Single URL or custom scheme URI (http(s)://.../remote/ui, .../skill.md?token=..., shellmind://, dsh-exoskeleton://)
-        if (!trimmed.contains("\n") && (trimmed.startsWith("http://") || trimmed.startsWith("https://")
-                || trimmed.startsWith("dsh-exoskeleton://") || trimmed.startsWith("shellmind://"))) {
-            PairingParseResult uriRes = parseSinglePairingUri(trimmed);
-            if (uriRes != null && uriRes.ok) {
-                return uriRes;
-            }
-        }
-
-        // 3. Multi-line AI Bootstrap Card markdown (37-companion-pair.js buildRemoteAiBootstrapCard)
-        Set<String> cardUrls = new LinkedHashSet<>();
-        String extractedToken = "";
-        String extractedWs = "";
-        String extractedCode = "";
-
-        Matcher bearerMatcher = Pattern.compile("(?i)Authorization\\s*:\\s*Bearer\\s+([^\\s`\"'<>]+)").matcher(trimmed);
-        if (bearerMatcher.find()) {
-            String tok = bearerMatcher.group(1).trim();
-            if (!tok.isEmpty() && !tok.startsWith("<")) {
-                extractedToken = tok;
-            }
-        }
-        Matcher urlMatcher = Pattern.compile("https?://[^\\s\\)\\]\"'<>]+").matcher(trimmed);
-        while (urlMatcher.find()) {
-            String foundUrl = urlMatcher.group();
-            PairingParseResult sub = parseSinglePairingUri(foundUrl);
-            if (sub != null && sub.ok) {
-                if (!sub.hubUrl.isEmpty()) cardUrls.add(sub.hubUrl);
-                cardUrls.addAll(sub.candidateUrls);
-                if (extractedToken.isEmpty() && !sub.hubToken.isEmpty()) extractedToken = sub.hubToken;
-                if (extractedWs.isEmpty() && !sub.workspaceDir.isEmpty()) extractedWs = sub.workspaceDir;
-                if (extractedCode.isEmpty() && !sub.pairingCode.isEmpty()) extractedCode = sub.pairingCode;
-            }
-        }
-        if (!cardUrls.isEmpty() || !extractedToken.isEmpty()) {
-            String primary = cardUrls.isEmpty() ? "" : cardUrls.iterator().next();
-            return new PairingParseResult(true, "bootstrap_card", primary, extractedToken, extractedWs,
-                    "", extractedCode, new ArrayList<>(cardUrls), "");
-        }
-
-        return new PairingParseResult(false, "", "", "", "", "", "", null,
-                "未识别到有效配对信息（请复制电脑端生成的配对口令、连接链接或连接话术）");
+        return ExoPairingDiscoveryClient.parsePairingPayload(rawInput);
     }
 
-    private static PairingParseResult parseSinglePairingUri(String rawUri) {
-        try {
-            String trimmed = rawUri.trim();
-            String query = "";
-            String fragment = "";
-            int hashIdx = trimmed.indexOf('#');
-            String noFrag = hashIdx >= 0 ? trimmed.substring(0, hashIdx) : trimmed;
-            if (hashIdx >= 0 && hashIdx + 1 < trimmed.length()) {
-                fragment = trimmed.substring(hashIdx + 1);
-            }
-            int qIdx = noFrag.indexOf('?');
-            String basePart = qIdx >= 0 ? noFrag.substring(0, qIdx) : noFrag;
-            if (qIdx >= 0 && qIdx + 1 < noFrag.length()) {
-                query = noFrag.substring(qIdx + 1);
-            }
-
-            java.util.Map<String, String> params = new java.util.LinkedHashMap<>();
-            parseQueryIntoMap(query, params);
-            parseQueryIntoMap(fragment, params);
-
-            String token = firstNonEmpty(params.get("hubToken"), params.get("token"), params.get("auth"));
-            String ws = firstNonEmpty(params.get("workspaceDir"), params.get("workspace"));
-            String desktopName = firstNonEmpty(params.get("desktopName"), params.get("name"));
-            String pairCode = firstNonEmpty(params.get("pairingCode"), params.get("code"));
-            String explicitHub = firstNonEmpty(params.get("hubUrl"), params.get("apiBase"), params.get("url"));
-
-            Set<String> cands = new LinkedHashSet<>();
-            String normHub = normalizeExoBaseUrl(explicitHub);
-            if (!normHub.isEmpty()) cands.add(normHub);
-            if (basePart.startsWith("http://") || basePart.startsWith("https://")) {
-                String normSelf = normalizeExoBaseUrl(basePart);
-                if (!normSelf.isEmpty()) {
-                    if (normHub.isEmpty()) normHub = normSelf;
-                    cands.add(normSelf);
-                }
-            }
-            if (normHub.isEmpty() && token.isEmpty() && pairCode.isEmpty()) {
-                return null;
-            }
-            return new PairingParseResult(true, "uri", normHub, token, ws, desktopName, pairCode,
-                    new ArrayList<>(cands), "");
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void parseQueryIntoMap(String rawQuery, java.util.Map<String, String> out) {
-        if (rawQuery == null || rawQuery.trim().isEmpty()) return;
-        for (String pair : rawQuery.split("&")) {
-            if (pair == null || pair.isEmpty()) continue;
-            int eq = pair.indexOf('=');
-            try {
-                if (eq > 0) {
-                    String k = java.net.URLDecoder.decode(pair.substring(0, eq), "UTF-8").trim();
-                    String v = java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim();
-                    if (!k.isEmpty() && !v.isEmpty()) out.put(k, v);
-                }
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static String firstNonEmpty(String... vals) {
+    static String firstNonEmpty(String... vals) {
         if (vals == null) return "";
         for (String v : vals) {
             if (v != null && !v.trim().isEmpty()) return v.trim();
@@ -4999,17 +2970,7 @@ public class ExoRemoteClient {
     }
 
     static void applyPairingPayload(Context ctx, PairingParseResult parsed) {
-        if (ctx == null || parsed == null || !parsed.ok) return;
-        String urlToSave = !parsed.hubUrl.isEmpty() ? parsed.hubUrl : null;
-        String tokenToSave = !parsed.hubToken.isEmpty() ? parsed.hubToken : null;
-        String wsToSave = !parsed.workspaceDir.isEmpty() ? parsed.workspaceDir : null;
-        ConfigManager.saveExoPairing(ctx, urlToSave, tokenToSave, wsToSave);
-        if (!parsed.desktopName.isEmpty()) {
-            ConfigManager.prefs(ctx).edit().putString("hub_desktop_name", parsed.desktopName).apply();
-        }
-        if (!parsed.candidateUrls.isEmpty()) {
-            mergeAndSaveCandidateUrls(ctx, parsed.candidateUrls);
-        }
+        ExoPairingDiscoveryClient.applyPairingPayload(ctx, parsed);
     }
 
     static String normalizeExoBaseUrl(String url) {
@@ -5071,11 +3032,11 @@ public class ExoRemoteClient {
         }
     }
 
-    private static String trimSlash(String url) {
+    static String trimSlash(String url) {
         return normalizeExoBaseUrl(url);
     }
 
-    private static String readFileTextQuietly(String path) {
+    static String readFileTextQuietly(String path) {
         try (FileInputStream fis = new FileInputStream(path);
              BufferedReader br = new BufferedReader(new InputStreamReader(fis, StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder();
@@ -5140,267 +3101,61 @@ public class ExoRemoteClient {
      * 供外置皮层接口 /api/exoskeleton/memory/cards 与 /api/exoskeleton/memory/mark-stale 拼接。
      */
     public static String resolveExoskeletonOriginUrl(String hubUrl) {
-        if (hubUrl == null || hubUrl.trim().isEmpty()) return "";
-        String norm = normalizeExoBaseUrl(hubUrl);
-        if (norm.isEmpty()) return "";
-        try {
-            URL u = new URL(norm);
-            StringBuilder sb = new StringBuilder();
-            sb.append(u.getProtocol().toLowerCase(java.util.Locale.ROOT))
-                    .append("://")
-                    .append(u.getHost());
-            if (u.getPort() > 0) {
-                sb.append(':').append(u.getPort());
-            }
-            return sb.toString();
-        } catch (Throwable ignored) {
-            return "";
-        }
+        return ExoMemorySyncClient.resolveExoskeletonOriginUrl(hubUrl);
     }
 
-    /**
-     * 统一判断当前是否具备电脑记忆拉取/上报条件：
-     * 非隐身态下，只要已配置多通道主机（含纯 4G 远程 E2EE / 新版 USB 引擎）、或已通过旧单机配对、或已探测到 USB 直连即允许同步。
-     */
     public static boolean canSyncDesktopMemory(Context ctx) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return false;
-        }
-        if (ExoHostProfileStore.hasAnyConfiguredHost(ctx)) {
-            return true;
-        }
-        return ConfigManager.isExoPaired(ctx) || isUsbDirectDetected();
-    }
-
-    private static List<DualMemoryVault.MemoryCard> parseMemoryCardsFromEngineJson(JSONObject data) {
-        if (data == null) return Collections.emptyList();
-        JSONArray wrappedArr = data.optJSONArray("value");
-        if (wrappedArr != null) {
-            return DualMemoryVault.parseRemoteMemoryCardsJson(wrappedArr.toString());
-        }
-        return DualMemoryVault.parseRemoteMemoryCardsJson(data.toString());
-    }
-
-    private static ExoHostProfileStore.HostProfile resolveMemorySyncHostProfile(Context ctx) {
-        if (ctx == null) return null;
-        ExoHostProfileStore.HostProfile activeHost = ExoHostProfileStore.getActiveHost(ctx);
-        if (activeHost != null && activeHost.hasAnyEndpoint()) {
-            return activeHost;
-        }
-        String usbOrigin = getLastDetectedUsbOrigin();
-        if (usbOrigin.isEmpty()) {
-            usbOrigin = ConfigManager.getEphemeralUsbHubUrl();
-        }
-        if (!usbOrigin.isEmpty()) {
-            return new ExoHostProfileStore.HostProfile(
-                    "ephemeral-usb",
-                    ConfigManager.getDesktopName(ctx),
-                    usbOrigin,
-                    Collections.emptyList(),
-                    Collections.emptyList(),
-                    ConfigManager.getHubToken(ctx),
-                    "",
-                    "",
-                    ExoHostProfileStore.DEFAULT_AGENT_HOST_ID);
-        }
-        return null;
+        return ExoMemorySyncClient.canSyncDesktopMemory(ctx);
     }
 
     public static MemoryCardsSyncResult fetchExoskeletonMemoryCards(Context ctx) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(), "offline_or_unpaired");
-        }
-        // 优先走多通道外骨骼引擎（自动路由 USB / 局域网 / 4G 远程 E2EE），失败时仅对非 E2EE 旧单机配置兼容回退
-        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
-        if (activeHost != null && activeHost.hasAnyEndpoint()) {
-            EngineJsonResponse er = requestEngineJson(
-                    ctx, activeHost, "GET", "/api/exoskeleton/memory/cards", null);
-            if (er.ok) {
-                List<DualMemoryVault.MemoryCard> cards = parseMemoryCardsFromEngineJson(er.data);
-                return new MemoryCardsSyncResult(true, false, er.status, cards, "synced");
-            }
-            if (er.status == 404) {
-                return new MemoryCardsSyncResult(false, true, er.status, Collections.emptyList(), "legacy_hub_404_fallback");
-            }
-            if (er.status == 401 || er.status == 403 || activeHost.hasE2ee()) {
-                return new MemoryCardsSyncResult(false, true, er.status, Collections.emptyList(),
-                        !er.error.isEmpty() ? er.error : ("http_" + er.status));
-            }
-        }
-        if (!ConfigManager.isExoPaired(ctx)) {
-            return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(), "offline_or_unpaired");
-        }
-        String hubUrl = ConfigManager.getEffectiveHubUrl(ctx);
-        String token = ConfigManager.getHubToken(ctx);
-        return fetchExoskeletonMemoryCardsFromUrl(ctx, hubUrl, token);
+        return ExoMemorySyncClient.fetchExoskeletonMemoryCards(ctx);
     }
 
-    public static MemoryCardsSyncResult fetchExoskeletonMemoryCardsFromUrl(
-            Context ctx, String hubUrl, String token
-    ) {
-        String origin = resolveExoskeletonOriginUrl(hubUrl);
-        if (origin.isEmpty()) {
-            return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(), "missing_origin");
-        }
-        String endpoint = origin + "/api/exoskeleton/memory/cards";
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Accept", "application/json");
-        if (token != null && !token.trim().isEmpty()) {
-            headers.put("Authorization", "Bearer " + token.trim());
-        }
-        try {
-            HttpWireResponse resp = executeHttpRequest(ctx, endpoint, "GET", headers, null, 1800, 3200);
-            if (resp.code >= 200 && resp.code < 300) {
-                List<DualMemoryVault.MemoryCard> cards = DualMemoryVault.parseRemoteMemoryCardsJson(resp.body);
-                return new MemoryCardsSyncResult(true, false, resp.code, cards, "synced");
-            }
-            // 旧中枢 404 或未开启接口时静默降级回本地 DualMemoryVault，绝不报错
-            return new MemoryCardsSyncResult(false, true, resp.code, Collections.emptyList(),
-                    resp.code == 404 ? "legacy_hub_404_fallback" : ("http_" + resp.code));
-        } catch (Throwable t) {
-            return new MemoryCardsSyncResult(false, true, 0, Collections.emptyList(),
-                    "network_fallback: " + (t.getMessage() != null ? t.getMessage() : "io"));
-        }
+    public static MemoryCardsSyncResult fetchExoskeletonMemoryCardsFromUrl(Context ctx, String hubUrl, String token) {
+        return ExoMemorySyncClient.fetchExoskeletonMemoryCardsFromUrl(ctx, hubUrl, token);
     }
 
     public static JSONObject buildMemoryMarkStalePayload(
-            String remotePath, String cardId, String cardText, boolean stale
-    ) {
-        return buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, false, "human");
+            String remotePath, String cardId, String cardText, boolean stale) {
+        return ExoMemorySyncClient.buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, false, "human");
     }
 
     public static JSONObject buildMemoryMarkStalePayload(
-            String remotePath,
-            String cardId,
-            String cardText,
-            boolean stale,
-            boolean confirmed,
-            String actor
-    ) {
-        String cleanPath = remotePath != null ? remotePath.trim() : "";
-        String cleanId = cardId != null ? cardId.trim() : "";
-        if (cleanPath.isEmpty()) cleanPath = cleanId;
-        if (cleanId.isEmpty()) cleanId = cleanPath;
-        String cleanActor = (actor != null && !actor.trim().isEmpty()) ? actor.trim() : "human";
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("path", cleanPath);
-            payload.put("id", cleanId);
-            payload.put("cardId", cleanId);
-            payload.put("text", cardText != null ? cardText.trim() : "");
-            payload.put("stale", stale);
-            payload.put("source", "shellmind-mobile");
-            payload.put("actor", cleanActor);
-            if (confirmed) {
-                payload.put("confirmed", true);
-            }
-        } catch (Throwable ignored) {}
-        return payload;
+            String remotePath, String cardId, String cardText, boolean stale, boolean confirmed, String actor) {
+        return ExoMemorySyncClient.buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, confirmed, actor);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStale(
-            Context ctx, String cardId, String cardText, boolean stale
-    ) {
-        return syncMemoryCardMarkStale(ctx, cardId, cardId, cardText, stale, false);
+            Context ctx, String cardId, String cardText, boolean stale) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStale(ctx, cardId, cardId, cardText, stale, false);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStale(
-            Context ctx, String remotePath, String cardId, String cardText, boolean stale
-    ) {
-        return syncMemoryCardMarkStale(ctx, remotePath, cardId, cardText, stale, false);
+            Context ctx, String remotePath, String cardId, String cardText, boolean stale) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStale(ctx, remotePath, cardId, cardText, stale, false);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStale(
-            Context ctx,
-            String remotePath,
-            String cardId,
-            String cardText,
-            boolean stale,
-            boolean confirmed
-    ) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new MemoryMarkStaleResult(false, true, 0, "offline_or_unpaired");
-        }
-        // 优先走多通道外骨骼引擎（支持 USB / 局域网 / 4G 远程 E2EE），失败再按安全边界回退旧单机 hubUrl
-        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
-        if (activeHost != null && activeHost.hasAnyEndpoint()) {
-            JSONObject payload = buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, confirmed, "human");
-            EngineJsonResponse er = requestEngineJson(
-                    ctx, activeHost, "POST", "/api/exoskeleton/memory/mark-stale", payload);
-            if (er.ok) {
-                return new MemoryMarkStaleResult(true, false, er.status, "synced");
-            }
-            if (er.outcomeUnknown) {
-                return new MemoryMarkStaleResult(false, true, er.status, "unknown_timeout");
-            }
-            if (er.status == 401 || er.status == 403 || er.status == 404 || activeHost.hasE2ee()) {
-                return new MemoryMarkStaleResult(false, true, er.status,
-                        er.status == 404 ? "legacy_hub_404_fallback"
-                                : (!er.error.isEmpty() ? er.error : ("http_" + er.status)));
-            }
-        }
-        if (!ConfigManager.isExoPaired(ctx)) {
-            return new MemoryMarkStaleResult(false, true, 0, "offline_or_unpaired");
-        }
-        String hubUrl = ConfigManager.getEffectiveHubUrl(ctx);
-        String token = ConfigManager.getHubToken(ctx);
-        return syncMemoryCardMarkStaleToUrl(ctx, hubUrl, token, remotePath, cardId, cardText, stale, confirmed);
+            Context ctx, String remotePath, String cardId, String cardText, boolean stale, boolean confirmed) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStale(ctx, remotePath, cardId, cardText, stale, confirmed);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStaleToUrl(
-            Context ctx, String hubUrl, String token, String cardId, String cardText, boolean stale
-    ) {
-        return syncMemoryCardMarkStaleToUrl(ctx, hubUrl, token, cardId, cardId, cardText, stale, false);
+            Context ctx, String hubUrl, String token, String cardId, String cardText, boolean stale) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStaleToUrl(ctx, hubUrl, token, cardId, cardId, cardText, stale, false);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStaleToUrl(
-            Context ctx,
-            String hubUrl,
-            String token,
-            String remotePath,
-            String cardId,
-            String cardText,
-            boolean stale
-    ) {
-        return syncMemoryCardMarkStaleToUrl(ctx, hubUrl, token, remotePath, cardId, cardText, stale, false);
+            Context ctx, String hubUrl, String token, String remotePath, String cardId, String cardText, boolean stale) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStaleToUrl(ctx, hubUrl, token, remotePath, cardId, cardText, stale, false);
     }
 
     public static MemoryMarkStaleResult syncMemoryCardMarkStaleToUrl(
-            Context ctx,
-            String hubUrl,
-            String token,
-            String remotePath,
-            String cardId,
-            String cardText,
-            boolean stale,
-            boolean confirmed
-    ) {
-        String origin = resolveExoskeletonOriginUrl(hubUrl);
-        if (origin.isEmpty()) {
-            return new MemoryMarkStaleResult(false, true, 0, "missing_origin");
-        }
-        String endpoint = origin + "/api/exoskeleton/memory/mark-stale";
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Content-Type", "application/json; charset=UTF-8");
-        headers.put("Accept", "application/json");
-        if (token != null && !token.trim().isEmpty()) {
-            headers.put("Authorization", "Bearer " + token.trim());
-        }
-        try {
-            JSONObject payload = buildMemoryMarkStalePayload(remotePath, cardId, cardText, stale, confirmed, "human");
-            HttpWireResponse resp = executeHttpRequest(
-                    ctx, endpoint, "POST", headers,
-                    payload.toString().getBytes(StandardCharsets.UTF_8), 1800, 3200);
-            if (resp.code >= 200 && resp.code < 300) {
-                return new MemoryMarkStaleResult(true, false, resp.code, "synced");
-            }
-            // 旧中枢 404 时静默退回本地，绝不报错
-            return new MemoryMarkStaleResult(false, true, resp.code,
-                    resp.code == 404 ? "legacy_hub_404_fallback" : ("http_" + resp.code));
-        } catch (Throwable t) {
-            return new MemoryMarkStaleResult(false, true, 0,
-                    "network_fallback: " + (t.getMessage() != null ? t.getMessage() : "io"));
-        }
+            Context ctx, String hubUrl, String token,
+            String remotePath, String cardId, String cardText, boolean stale, boolean confirmed) {
+        return ExoMemorySyncClient.syncMemoryCardMarkStaleToUrl(
+                ctx, hubUrl, token, remotePath, cardId, cardText, stale, confirmed);
     }
 
     public static final class MemoryProposeResult {
@@ -5418,477 +3173,50 @@ public class ExoRemoteClient {
     }
 
     public static JSONObject buildMemoryProposePayload(String domain, String title, String content) {
-        String cleanDomain = (domain != null && !domain.trim().isEmpty()) ? domain.trim() : "mobile-preferences";
-        String cleanTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "手机端偏好记录";
-        String cleanContent = content != null ? content.trim() : "";
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("domain", cleanDomain);
-            payload.put("title", cleanTitle);
-            payload.put("content", cleanContent);
-            payload.put("summary", cleanContent);
-            payload.put("source", "shellmind-mobile");
-            payload.put("actor", "human");
-        } catch (Throwable ignored) {}
-        return payload;
+        return ExoMemorySyncClient.buildMemoryProposePayload(domain, title, content);
     }
 
     public static MemoryProposeResult proposeMemoryCardToDesktopUrl(
-            Context ctx,
-            String hubUrl,
-            String token,
-            String domain,
-            String title,
-            String content
-    ) {
-        if (content == null || content.trim().isEmpty()) {
-            return new MemoryProposeResult(false, true, 0, "empty_content");
-        }
-        String origin = resolveExoskeletonOriginUrl(hubUrl);
-        if (origin.isEmpty()) {
-            return new MemoryProposeResult(false, true, 0, "missing_origin");
-        }
-        String endpoint = origin + "/api/exoskeleton/memory/propose";
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Content-Type", "application/json; charset=UTF-8");
-        headers.put("Accept", "application/json");
-        if (token != null && !token.trim().isEmpty()) {
-            headers.put("Authorization", "Bearer " + token.trim());
-        }
-        try {
-            JSONObject payload = buildMemoryProposePayload(domain, title, content);
-            HttpWireResponse resp = executeHttpRequest(
-                    ctx, endpoint, "POST", headers,
-                    payload.toString().getBytes(StandardCharsets.UTF_8), 2000, 3500);
-            if (resp.code >= 200 && resp.code < 300) {
-                return new MemoryProposeResult(true, false, resp.code, "proposed");
-            }
-            return new MemoryProposeResult(false, true, resp.code,
-                    resp.code == 404 ? "legacy_hub_404_fallback" : ("http_" + resp.code));
-        } catch (Throwable t) {
-            return new MemoryProposeResult(false, true, 0,
-                    "network_fallback: " + (t.getMessage() != null ? t.getMessage() : "io"));
-        }
+            Context ctx, String hubUrl, String token, String domain, String title, String content) {
+        return ExoMemorySyncClient.proposeMemoryCardToDesktopUrl(ctx, hubUrl, token, domain, title, content);
     }
 
     public static MemoryProposeResult proposeMemoryCardToDesktop(
-            Context ctx,
-            String domain,
-            String title,
-            String content
-    ) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new MemoryProposeResult(false, true, 0, "offline_or_unpaired");
-        }
-        if (content == null || content.trim().isEmpty()) {
-            return new MemoryProposeResult(false, true, 0, "empty_content");
-        }
-        // 优先走多通道外骨骼引擎（自动路由 USB / 局域网 / 4G 远程 E2EE），失败再按安全边界回退旧单机 hubUrl
-        ExoHostProfileStore.HostProfile activeHost = resolveMemorySyncHostProfile(ctx);
-        if (activeHost != null && activeHost.hasAnyEndpoint()) {
-            JSONObject payload = buildMemoryProposePayload(domain, title, content);
-            EngineJsonResponse er = requestEngineJson(
-                    ctx, activeHost, "POST", "/api/exoskeleton/memory/propose", payload);
-            if (er.ok) {
-                return new MemoryProposeResult(true, false, er.status, "proposed");
-            }
-            if (er.outcomeUnknown) {
-                return new MemoryProposeResult(false, true, er.status, "unknown_timeout");
-            }
-            if (er.status == 401 || er.status == 403 || er.status == 404 || activeHost.hasE2ee()) {
-                return new MemoryProposeResult(false, true, er.status,
-                        er.status == 404 ? "legacy_hub_404_fallback"
-                                : (!er.error.isEmpty() ? er.error : ("http_" + er.status)));
-            }
-        }
-        if (!ConfigManager.isExoPaired(ctx)) {
-            return new MemoryProposeResult(false, true, 0, "offline_or_unpaired");
-        }
-        String hubUrl = ConfigManager.getEffectiveHubUrl(ctx);
-        String token = ConfigManager.getHubToken(ctx);
-        return proposeMemoryCardToDesktopUrl(ctx, hubUrl, token, domain, title, content);
+            Context ctx, String domain, String title, String content) {
+        return ExoMemorySyncClient.proposeMemoryCardToDesktop(ctx, domain, title, content);
     }
 
     public static void proposeMemoryCardToDesktopAsync(
-            Context ctx,
-            String domain,
-            String title,
-            String content
-    ) {
-        if (ctx == null || content == null || content.trim().isEmpty()) return;
-        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-        if (!canSyncDesktopMemory(appCtx)) {
-            return;
-        }
-        BOOTSTRAP_SYNC_EXECUTOR.execute(() -> {
-            try {
-                proposeMemoryCardToDesktop(appCtx, domain, title, content);
-            } catch (Throwable ignored) {}
-        });
+            Context ctx, String domain, String title, String content) {
+        ExoMemorySyncClient.proposeMemoryCardToDesktopAsync(ctx, domain, title, content);
     }
 
     // ==================== 一次连接/USB 整包灌入 (Bootstrap Bundle v4.1.0) ====================
 
-    private static boolean hasExplicitBootstrapBundle(JSONObject obj) {
-        if (obj == null) return false;
-        if (obj.optJSONObject("bootstrapBundle") != null) return true;
-        JSONObject dataObj = obj.optJSONObject("data");
-        if (dataObj != null && (dataObj.optJSONObject("bootstrapBundle") != null
-                || hasDirectBootstrapKeys(dataObj))) {
-            return true;
-        }
-        return hasDirectBootstrapKeys(obj);
+    static boolean hasExplicitBootstrapBundle(JSONObject obj) {
+        return ExoPairingDiscoveryClient.hasExplicitBootstrapBundle(obj);
     }
 
-    private static boolean hasDirectBootstrapKeys(JSONObject obj) {
-        if (obj == null) return false;
-        return !obj.optString("lanUrl", "").trim().isEmpty()
-                || !obj.optString("wirelessUrl", "").trim().isEmpty()
-                || !obj.optString("apiToken", "").trim().isEmpty()
-                || !obj.optString("remoteWebUrl", "").trim().isEmpty()
-                || !obj.optString("remoteChannelUrl", "").trim().isEmpty();
-    }
-
-    private static String pickBootstrapString(
-            JSONObject primary, JSONObject secondary, JSONObject root, String... keys) {
-        if (keys == null) return "";
-        JSONObject[] sources = new JSONObject[]{primary, secondary, root};
-        for (JSONObject src : sources) {
-            if (src == null) continue;
-            for (String key : keys) {
-                String val = src.optString(key, "").trim();
-                if (!val.isEmpty()) return val;
-            }
-        }
-        return "";
-    }
-
-    private static boolean pickBootstrapBoolean(
-            JSONObject primary, JSONObject secondary, JSONObject root, String... keys) {
-        if (keys == null) return false;
-        JSONObject[] sources = new JSONObject[]{primary, secondary, root};
-        for (JSONObject src : sources) {
-            if (src == null) continue;
-            for (String key : keys) {
-                if (src.has(key) && src.optBoolean(key, false)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static void collectNormalizedBundleUrls(Set<String> out, JSONObject src) {
-        if (src == null || out == null) return;
-        for (String key : new String[]{
-                "lanUrl", "wirelessUrl", "hubLanUrl", "lanBaseUrl", "hubUrl", "apiBase", "url"}) {
-            String raw = src.optString(key, "").trim();
-            if (!raw.isEmpty()) {
-                String norm = normalizeExoBaseUrl(raw);
-                if (!norm.isEmpty()) out.add(norm);
-            }
-        }
-        for (String arrKey : new String[]{"lanUrls", "wirelessUrls", "hubUrls", "candidateUrls", "urls"}) {
-            JSONArray arr = src.optJSONArray(arrKey);
-            if (arr == null) continue;
-            for (int i = 0; i < arr.length(); i++) {
-                String raw = arr.optString(i, "").trim();
-                if (!raw.isEmpty()) {
-                    String norm = normalizeExoBaseUrl(raw);
-                    if (!norm.isEmpty()) out.add(norm);
-                }
-            }
-        }
-    }
-
-    /**
-     * 一次性把桌面端下发的整包配置（无线局域网地址、长期通信凭据、电脑可读名、合法 https:// 远程通道地址）
-     * 灌入本机配置中心，实现「插一次线或配对一次，回家 Wi-Fi 与出门 4G 全自动就绪」。
-     */
     public static BootstrapBundleResult applyBootstrapBundle(Context ctx, JSONObject bundle) {
-        if (ctx == null || bundle == null) {
-            return new BootstrapBundleResult(false, "", false, "", "", false, 0);
-        }
-        JSONObject dataObj = bundle.optJSONObject("data");
-        JSONObject inner = bundle.optJSONObject("bootstrapBundle");
-        if (inner == null && dataObj != null) {
-            inner = dataObj.optJSONObject("bootstrapBundle");
-        }
-        if (inner == null) {
-            inner = bundle;
-        }
-
-        boolean applied = false;
-
-        // 1. 无线局域网地址与候选地址池（严格排除 127.0.0.1 回环，防止有线回环覆盖持久无线主地址）
-        Set<String> allUrls = new LinkedHashSet<>();
-        collectNormalizedBundleUrls(allUrls, inner);
-        if (dataObj != null && dataObj != inner) {
-            collectNormalizedBundleUrls(allUrls, dataObj);
-        }
-        if (bundle != inner) {
-            collectNormalizedBundleUrls(allUrls, bundle);
-        }
-
-        String explicitLan = normalizeExoBaseUrl(pickBootstrapString(
-                inner, dataObj, bundle, "lanUrl", "wirelessUrl", "hubLanUrl", "lanBaseUrl"));
-        String resolvedLanUrl = "";
-        if (!explicitLan.isEmpty() && !ConfigManager.isUsbLoopbackUrl(explicitLan)) {
-            resolvedLanUrl = explicitLan;
-        } else {
-            String fallbackHub = normalizeExoBaseUrl(pickBootstrapString(
-                    inner, dataObj, bundle, "hubUrl", "apiBase"));
-            if (!fallbackHub.isEmpty() && !ConfigManager.isUsbLoopbackUrl(fallbackHub)) {
-                resolvedLanUrl = fallbackHub;
-            } else {
-                for (String u : allUrls) {
-                    if (!ConfigManager.isUsbLoopbackUrl(u)) {
-                        resolvedLanUrl = u;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!allUrls.isEmpty()) {
-            mergeAndSaveCandidateUrls(ctx, new ArrayList<>(allUrls));
-        }
-        if (!resolvedLanUrl.isEmpty()) {
-            ConfigManager.setHubUrl(ctx, resolvedLanUrl);
-            applied = true;
-        }
-
-        // 2. 长期通信凭据（严禁把 6 位临时配对码当成长期 Token 写入）
-        String apiToken = pickBootstrapString(
-                inner, dataObj, bundle, "apiToken", "hubToken", "token", "bearerToken");
-        boolean tokenUpdated = false;
-        if (!apiToken.isEmpty() && !apiToken.matches("^\\d{6}$")) {
-            ConfigManager.saveHubConfig(ctx, null, apiToken, null, null);
-            tokenUpdated = true;
-            applied = true;
-        }
-
-        // 3. 电脑可读名称与工作区
-        String resolvedHostName = pickBootstrapString(
-                inner, dataObj, bundle, "hostName", "desktopName", "machineName", "computerName");
-        if (!resolvedHostName.isEmpty()) {
-            ConfigManager.saveDesktopName(ctx, resolvedHostName);
-            applied = true;
-        }
-        String workspaceDir = pickBootstrapString(inner, dataObj, bundle, "workspaceDir", "workspace");
-        if (!workspaceDir.isEmpty()) {
-            ConfigManager.saveHubConfig(ctx, null, null, workspaceDir, null);
-        }
-
-        // 4. 合法 https:// 远程通道地址（严格拦截 javascript:/file:/http: 等非法地址；
-        //    默认不覆盖用户已有自定义远程地址，除非当前为空或显式要求更新）
-        String rawRemoteWebUrl = pickBootstrapString(
-                inner, dataObj, bundle, "remoteWebUrl", "remoteChannelUrl", "remoteUrl", "webChannelUrl");
-        String rawRemoteLabel = pickBootstrapString(
-                inner, dataObj, bundle, "remoteWebLabel", "remoteChannelLabel", "remoteLabel");
-        boolean forceRemoteUpdate = pickBootstrapBoolean(
-                inner, dataObj, bundle, "forceRemoteWebUrlUpdate", "overrideRemoteWebUrl", "replaceRemoteWebUrl");
-
-        String appliedRemoteUrl = "";
-        boolean remoteRejected = false;
-        if (!rawRemoteWebUrl.isEmpty()) {
-            String sanitized = RemoteWebChannelManager.sanitizeAndValidateUrl(rawRemoteWebUrl);
-            boolean isHttps = !sanitized.isEmpty()
-                    && sanitized.toLowerCase(java.util.Locale.ROOT).startsWith("https://");
-            if (!isHttps) {
-                remoteRejected = true;
-            } else {
-                RemoteWebChannelManager.Config existing = RemoteWebChannelManager.loadConfig(ctx);
-                boolean hasExisting = existing != null && existing.hasValidUrl();
-                if (!hasExisting || forceRemoteUpdate) {
-                    String effectiveLabel = !rawRemoteLabel.isEmpty()
-                            ? rawRemoteLabel
-                            : (hasExisting && !RemoteWebChannelManager.DEFAULT_LABEL.equals(existing.effectiveLabel())
-                                    ? existing.effectiveLabel()
-                                    : (!resolvedHostName.isEmpty()
-                                            ? resolvedHostName
-                                            : RemoteWebChannelManager.DEFAULT_LABEL));
-                    boolean keepRelay = existing != null && existing.relayEnabled;
-                    String keepBrowser = existing != null ? existing.preferredBrowserPackage : "";
-                    RemoteWebChannelManager.saveConfig(ctx, sanitized, effectiveLabel, keepRelay, keepBrowser);
-                    appliedRemoteUrl = sanitized;
-                    applied = true;
-                }
-            }
-        }
-
-        // 4.5 若包含多主机/E2EE 字段或基础配对信息，同步写入 ExoHostProfileStore
-        try {
-            String hostId = pickBootstrapString(inner, dataObj, bundle, "hostId", "deviceId");
-            String e2eeKey = pickBootstrapString(inner, dataObj, bundle, "e2eeKey");
-            String keyId = pickBootstrapString(inner, dataObj, bundle, "keyId");
-            String usbUrl = pickBootstrapString(inner, dataObj, bundle, "usbUrl");
-            List<String> remoteEngineUrls = new ArrayList<>();
-            JSONArray remArr = inner.optJSONArray("remoteUrls");
-            if (remArr == null && dataObj != null) remArr = dataObj.optJSONArray("remoteUrls");
-            if (remArr == null) remArr = bundle.optJSONArray("remoteUrls");
-            if (remArr != null) {
-                for (int i = 0; i < remArr.length(); i++) {
-                    String u = ExoE2eeCrypto.normalizeEngineOriginOrBase(remArr.optString(i, ""));
-                    if (!u.isEmpty() && !remoteEngineUrls.contains(u)) remoteEngineUrls.add(u);
-                }
-            }
-            String singleRem = ExoE2eeCrypto.normalizeEngineOriginOrBase(
-                    pickBootstrapString(inner, dataObj, bundle, "remoteEngineUrl"));
-            if (!singleRem.isEmpty() && !remoteEngineUrls.contains(singleRem)) {
-                remoteEngineUrls.add(singleRem);
-            }
-            if (!resolvedLanUrl.isEmpty() || !remoteEngineUrls.isEmpty() || !e2eeKey.isEmpty() || tokenUpdated) {
-                List<String> lanEngineUrls = new ArrayList<>();
-                if (!resolvedLanUrl.isEmpty()) {
-                    String normLan = ExoE2eeCrypto.normalizeEngineOriginOrBase(resolvedLanUrl);
-                    if (!normLan.isEmpty()) lanEngineUrls.add(normLan);
-                }
-                for (String u : allUrls) {
-                    String norm = ExoE2eeCrypto.normalizeEngineOriginOrBase(u);
-                    if (!norm.isEmpty() && !ConfigManager.isUsbLoopbackUrl(norm)
-                            && isRfc1918PrivateLanHost(norm) && !lanEngineUrls.contains(norm)) {
-                        lanEngineUrls.add(norm);
-                    }
-                }
-                ExoHostProfileStore.HostProfile cur = ExoHostProfileStore.getActiveHost(ctx);
-                String targetHostId = !hostId.isEmpty()
-                        ? hostId
-                        : (cur != null ? cur.hostId : "legacy-default");
-                String effectiveName = !resolvedHostName.isEmpty()
-                        ? resolvedHostName
-                        : (cur != null ? cur.hostName : ExoHostProfileStore.DEFAULT_HOST_NAME);
-                ExoHostProfileStore.HostProfile synced = new ExoHostProfileStore.HostProfile(
-                        targetHostId,
-                        effectiveName,
-                        usbUrl,
-                        lanEngineUrls,
-                        remoteEngineUrls,
-                        tokenUpdated ? apiToken : "",
-                        ExoE2eeCrypto.isValidKeyBase64(e2eeKey) ? e2eeKey : "",
-                        ExoE2eeCrypto.isValidKeyId(keyId) ? keyId : "",
-                        cur != null ? cur.selectedAgentHostId : ExoHostProfileStore.DEFAULT_AGENT_HOST_ID,
-                        cur != null ? cur.selectedAgentHostName : ExoHostProfileStore.DEFAULT_AGENT_HOST_NAME,
-                        cur != null ? cur.lastActiveChannel : ExoHostProfileStore.CHANNEL_OFFLINE,
-                        cur != null ? cur.lastOnlineAtMs : 0L
-                );
-                ExoHostProfileStore.upsertHost(ctx, synced, true);
-            }
-        } catch (Throwable ignored) {}
-
-        if (applied) {
-            try {
-                CommandCoordinator.notifyConfigUpdated();
-            } catch (Throwable ignored) {}
-        }
-
-        return new BootstrapBundleResult(
-                applied,
-                resolvedLanUrl,
-                tokenUpdated,
-                resolvedHostName,
-                appliedRemoteUrl,
-                remoteRejected,
-                200
-        );
+        return ExoPairingDiscoveryClient.applyBootstrapBundle(ctx, bundle);
     }
 
-    /**
-     * 同步拉取 GET /api/workbench-v2/mobile/bootstrap-bundle 并自动灌入本机。
-     */
-    public static BootstrapBundleResult fetchAndApplyBootstrapBundle(
-            Context ctx, String hubBaseUrl, String token) {
-        if (ctx == null) {
-            return new BootstrapBundleResult(false, "", false, "", "", false, 0);
-        }
-        String base = normalizeExoBaseUrl(hubBaseUrl);
-        if (base.isEmpty()) {
-            return new BootstrapBundleResult(false, "", false, "", "", false, 0);
-        }
-        String endpoint = base + "/mobile/bootstrap-bundle";
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Accept", "application/json");
-        headers.put("x-workbench-remote", "1");
-        if (token != null && !token.trim().isEmpty()) {
-            headers.put("Authorization", "Bearer " + token.trim());
-        }
-        try {
-            HttpWireResponse resp = executeHttpRequest(ctx, endpoint, "GET", headers, null, 1500, 2500);
-            if (resp.code >= 200 && resp.code < 300) {
-                JSONObject json = parseJsonSafe(resp.body);
-                if (json != null) {
-                    BootstrapBundleResult appliedRes = applyBootstrapBundle(ctx, json);
-                    return new BootstrapBundleResult(
-                            appliedRes.applied,
-                            appliedRes.lanUrl,
-                            appliedRes.tokenUpdated,
-                            appliedRes.desktopName,
-                            appliedRes.remoteWebUrl,
-                            appliedRes.remoteWebUrlRejected,
-                            resp.code
-                    );
-                }
-            }
-            return new BootstrapBundleResult(false, "", false, "", "", false, resp.code);
-        } catch (Throwable ignored) {
-            return new BootstrapBundleResult(false, "", false, "", "", false, -1);
-        }
+    public static BootstrapBundleResult fetchAndApplyBootstrapBundle(Context ctx, String hubBaseUrl, String token) {
+        return ExoPairingDiscoveryClient.fetchAndApplyBootstrapBundle(ctx, hubBaseUrl, token);
     }
 
-    /**
-     * 有线/局域网连通后静默异步拉取并灌入桌面端整包配置。
-     */
-    public static void fetchAndApplyBootstrapBundleAsync(
-            Context ctx, String hubBaseUrl, String token) {
-        fetchAndApplyBootstrapBundleAsync(ctx, hubBaseUrl, token, null);
+    public static void fetchAndApplyBootstrapBundleAsync(Context ctx, String hubBaseUrl, String token) {
+        ExoPairingDiscoveryClient.fetchAndApplyBootstrapBundleAsync(ctx, hubBaseUrl, token, null);
     }
 
     public static void fetchAndApplyBootstrapBundleAsync(
-            Context ctx,
-            String hubBaseUrl,
-            String token,
-            java.util.function.Consumer<BootstrapBundleResult> callback
-    ) {
-        if (ctx == null) {
-            if (callback != null) {
-                try {
-                    callback.accept(new BootstrapBundleResult(false, "", false, "", "", false, 0));
-                } catch (Throwable ignored) {}
-            }
-            return;
-        }
-        final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-        final String base = normalizeExoBaseUrl(hubBaseUrl);
-        if (base.isEmpty()) {
-            if (callback != null) {
-                try {
-                    callback.accept(new BootstrapBundleResult(false, "", false, "", "", false, 0));
-                } catch (Throwable ignored) {}
-            }
-            return;
-        }
-        final String safeToken = token != null ? token.trim() : "";
-        BOOTSTRAP_SYNC_EXECUTOR.execute(() -> {
-            BootstrapBundleResult res = fetchAndApplyBootstrapBundle(app, base, safeToken);
-            if (callback != null) {
-                try {
-                    callback.accept(res);
-                } catch (Throwable ignored) {}
-            }
-        });
+            Context ctx, String hubBaseUrl, String token,
+            java.util.function.Consumer<BootstrapBundleResult> callback) {
+        ExoPairingDiscoveryClient.fetchAndApplyBootstrapBundleAsync(ctx, hubBaseUrl, token, callback);
     }
 
-    private static void maybeSyncBootstrapBundleSilentlyAsync(
-            Context ctx, String hubBaseUrl, String token) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) return;
-        String base = normalizeExoBaseUrl(hubBaseUrl);
-        if (base.isEmpty()) return;
-        long now = System.currentTimeMillis();
-        Long last = LAST_BOOTSTRAP_SYNC_MS.get(base);
-        if (last != null && (now - last) < BOOTSTRAP_SILENT_SYNC_COOLDOWN_MS) {
-            return;
-        }
-        LAST_BOOTSTRAP_SYNC_MS.put(base, now);
-        fetchAndApplyBootstrapBundleAsync(ctx, base, token);
+    static void maybeSyncBootstrapBundleSilentlyAsync(Context ctx, String hubBaseUrl, String token) {
+        ExoPairingDiscoveryClient.maybeSyncBootstrapBundleSilentlyAsync(ctx, hubBaseUrl, token);
     }
 
     // ==================== v4.2.0 外骨骼引擎原生多宿主 API、E2EE 透明传输、USB 独立探活与 UDP 8956 自动发现 ====================
@@ -5901,9 +3229,9 @@ public class ExoRemoteClient {
     private static volatile long lastUsbDetectedAtMs = 0L;
     private static volatile Boolean testUsbDirectOverride = null;
     static volatile int testEngineReadTimeoutMsOverride = 0;
-    private static volatile List<DiscoveredEngineHost> lastDiscoveredEngineHosts = Collections.emptyList();
-    private static final Pattern INTERNAL_URL_PATTERN = Pattern.compile("(?i)https?://[^\\s\\)\\]\"',}]+");
-    private static final Pattern LOOPBACK_HOST_PATTERN = Pattern.compile("(?i)\\b(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?(?:/[^\\s\"',}]*)?");
+    static volatile List<DiscoveredEngineHost> lastDiscoveredEngineHosts = Collections.emptyList();
+    static final Pattern INTERNAL_URL_PATTERN = Pattern.compile("(?i)https?://[^\\s\\)\\]\"',}]+");
+    static final Pattern LOOPBACK_HOST_PATTERN = Pattern.compile("(?i)\\b(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?(?:/[^\\s\"',}]*)?");
 
     public static final class MemoryRef {
         public final String id;
@@ -5994,8 +3322,40 @@ public class ExoRemoteClient {
         public final String detail;
         public final String hostName;
         public final List<String> options;
+        public final String artifactVersion;
+        public final String sourceHostId;
+        public final String workspaceDir;
 
         public EngineQuestion(String questionId, String title, String detail, String hostName, List<String> options) {
+            this(questionId, title, detail, hostName, options, "", "");
+        }
+
+        public EngineQuestion(
+                String questionId,
+                String title,
+                String detail,
+                String hostName,
+                List<String> options,
+                String artifactVersion
+        ) {
+            this(questionId, title, detail, hostName, options, artifactVersion, "");
+        }
+
+        public EngineQuestion(
+                String questionId,
+                String title,
+                String detail,
+                String hostName,
+                List<String> options,
+                String artifactVersion,
+                String sourceHostId
+        ) {
+            this(questionId, title, detail, hostName, options, artifactVersion, sourceHostId, "");
+        }
+
+        public EngineQuestion(String questionId, String title, String detail, String hostName, List<String> options,
+                              String artifactVersion, String sourceHostId, String workspaceDir) {
+            this.workspaceDir = workspaceDir == null ? "" : workspaceDir.trim();
             this.questionId = questionId != null ? questionId.trim() : "";
             this.title = title != null ? MonoIcons.stripColorEmoji(title).trim() : "";
             this.detail = detail != null ? MonoIcons.stripColorEmoji(detail).trim() : "";
@@ -6003,6 +3363,16 @@ public class ExoRemoteClient {
             this.options = options != null
                     ? Collections.unmodifiableList(new ArrayList<>(options))
                     : Collections.emptyList();
+            this.artifactVersion = artifactVersion != null ? artifactVersion.trim() : "";
+            this.sourceHostId = sourceHostId != null ? sourceHostId.trim() : "";
+        }
+
+        public EngineQuestion withSourceHost(String hostId, String fallbackHostName) {
+            String nextId = (hostId != null && !hostId.trim().isEmpty()) ? hostId.trim() : this.sourceHostId;
+            String nextName = !this.hostName.isEmpty()
+                    ? this.hostName
+                    : (fallbackHostName != null ? MonoIcons.stripColorEmoji(fallbackHostName).trim() : "");
+            return new EngineQuestion(questionId, title, detail, nextName, options, artifactVersion, nextId, workspaceDir);
         }
     }
 
@@ -6174,6 +3544,7 @@ public class ExoRemoteClient {
         public final String reply;
         public final boolean queued;
         public final String taskId;
+        public final MobileDeliveryReceipt receipt;
         public final String channelUsed;
         public final boolean encrypted;
         public final List<EngineQuestion> questions;
@@ -6213,6 +3584,14 @@ public class ExoRemoteClient {
                 boolean outcomeUnknown,
                 String error
         ) {
+            this(ok, status, hostId, hostName, reply, queued, taskId, channelUsed, encrypted,
+                    questions, memoryRefs, outcomeUnknown, error, null);
+        }
+
+        EngineChatResult(boolean ok, int status, String hostId, String hostName, String reply,
+                boolean queued, String taskId, String channelUsed, boolean encrypted, List<EngineQuestion> questions,
+                List<MemoryRef> memoryRefs, boolean outcomeUnknown, String error, MobileDeliveryReceipt receipt) {
+            this.receipt = receipt;
             this.ok = ok;
             this.status = status;
             this.hostId = hostId != null ? hostId.trim() : "";
@@ -6236,12 +3615,42 @@ public class ExoRemoteClient {
         public final int status;
         public final String message;
         public final String error;
+        public final boolean matched;
+        public final boolean resolved;
+        public final String resolutionStatus; // "applied" | "already_resolved" | "conflict" | "not_found" | "error"
 
         public EngineApprovalResult(boolean ok, int status, String message, String error) {
+            this(ok, status, message, error, ok, ok, ok ? "applied" : "error");
+        }
+
+        public EngineApprovalResult(
+                boolean ok,
+                int status,
+                String message,
+                String error,
+                boolean matched,
+                boolean resolved,
+                String resolutionStatus
+        ) {
             this.ok = ok;
             this.status = status;
             this.message = message != null ? MonoIcons.stripColorEmoji(message).trim() : "";
             this.error = error != null ? error : "";
+            this.matched = matched;
+            this.resolved = resolved;
+            String normRes = resolutionStatus != null
+                    ? resolutionStatus.trim().toLowerCase(java.util.Locale.ROOT)
+                    : "";
+            this.resolutionStatus = !normRes.isEmpty() ? normRes : (ok && resolved ? "applied" : "error");
+        }
+
+        /**
+         * 仅当服务端权威确认已生效或已幂等完成时才允许客户端移出本地待办卡。
+         */
+        public boolean isAuthoritativelyResolved() {
+            return ok && (resolved
+                    || "applied".equals(resolutionStatus)
+                    || "already_resolved".equals(resolutionStatus));
         }
     }
 
@@ -6296,6 +3705,50 @@ public class ExoRemoteClient {
             this.discoveredHosts = discoveredHosts != null
                     ? Collections.unmodifiableList(new ArrayList<>(discoveredHosts))
                     : Collections.emptyList();
+        }
+    }
+
+    private static volatile String lastActiveEngineChannel = ExoHostProfileStore.CHANNEL_OFFLINE;
+    private static volatile String lastActiveEngineEndpoint = "";
+
+    public static String getLastActiveEngineChannel() {
+        return lastActiveEngineChannel != null ? lastActiveEngineChannel : ExoHostProfileStore.CHANNEL_OFFLINE;
+    }
+
+    public static String getLastActiveEngineEndpoint() {
+        return lastActiveEngineEndpoint != null ? lastActiveEngineEndpoint : "";
+    }
+
+    public static void clearActiveEngineChannelCache() {
+        lastActiveEngineChannel = ExoHostProfileStore.CHANNEL_OFFLINE;
+        lastActiveEngineEndpoint = "";
+    }
+
+    public static final class FrpProbeResult {
+        public final boolean ok;
+        public final int status;
+        public final long latencyMs;
+        public final String normalizedUrl;
+        public final String hostName;
+        public final boolean encrypted;
+        public final String error;
+
+        public FrpProbeResult(
+                boolean ok,
+                int status,
+                long latencyMs,
+                String normalizedUrl,
+                String hostName,
+                boolean encrypted,
+                String error
+        ) {
+            this.ok = ok;
+            this.status = status;
+            this.latencyMs = Math.max(0L, latencyMs);
+            this.normalizedUrl = normalizedUrl != null ? normalizedUrl : "";
+            this.hostName = hostName != null ? MonoIcons.stripColorEmoji(hostName).trim() : "";
+            this.encrypted = encrypted;
+            this.error = error != null ? error.trim() : "";
         }
     }
 
@@ -6365,11 +3818,19 @@ public class ExoRemoteClient {
 
         for (String origin : usbCandidates) {
             if (origin == null || origin.isEmpty()) continue;
-            String[] probePaths = {"/api/exoskeleton/mobile/status", "/api/exoskeleton/health", "/api/workbench-v2/state"};
+            // For a paired computer only a matching identity can mark it ready.
+            boolean paired = host != null && !host.hostId.isEmpty() && !token.isEmpty();
+            String[] probePaths = paired ? new String[]{"/api/exoskeleton/mobile/status"}
+                    : new String[]{"/api/exoskeleton/mobile/status", "/api/exoskeleton/health", "/api/workbench-v2/state"};
             for (String p : probePaths) {
                 try {
                     HttpWireResponse r = executeHttpRequest(ctx, origin + p, "GET", headers, null, 350, 700);
-                    if (r.code == 200 || r.code == 401 || r.code == 403) {
+                    if (r.code == 200) {
+                        if (paired) {
+                            JSONObject status = parseJsonSafe(r.body);
+                            if (status == null || !status.optBoolean("ok", false)
+                                    || !host.hostId.equals(status.optString("hostId", ""))) break;
+                        }
                         lastDetectedUsbOrigin = origin;
                         lastUsbDetectedAtMs = System.currentTimeMillis();
                         ConfigManager.setEphemeralUsbHubUrl(normalizeExoBaseUrl(origin));
@@ -6403,6 +3864,204 @@ public class ExoRemoteClient {
             String path,
             JSONObject bodyJson
     ) {
+        return requestEngineJsonInternal(ctx, hostProfile, method, path, bodyJson, 0, false);
+    }
+
+    /**
+     * 供反向指令长轮询与回执使用：按 USB -> LAN -> REMOTE(强制 E2EE) 自动选路，并透传长轮询读超时（如 33000ms）。
+     */
+    public static EngineJsonResponse requestEngineJsonForRelay(
+            Context ctx,
+            ExoHostProfileStore.HostProfile hostProfile,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            int customReadTimeoutMs
+    ) {
+        return requestEngineJsonInternal(ctx, hostProfile, method, path, bodyJson, customReadTimeoutMs, false);
+    }
+
+    /**
+     * 强制只走远程公网 E2EE 加密通道（跳过 USB 与 LAN），用于公网 frp 通道定向实测与加密拉取。
+     */
+    public static EngineJsonResponse requestEngineJsonOverRemoteE2eeOnly(
+            Context ctx,
+            ExoHostProfileStore.HostProfile hostProfile,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            int customReadTimeoutMs
+    ) {
+        return requestEngineJsonInternal(ctx, hostProfile, method, path, bodyJson, customReadTimeoutMs, true);
+    }
+
+    /**
+     * 已配对电脑全通道端到端加密请求（绝不发明文，绝不降安全）：
+     * 1. 强制校验 host 具备有效 token 与 32B E2EE 密钥/keyId，全程只发 exo-e2ee-v1 AES-256-GCM 密文；
+     * 2. 场景 A（出门纯 5G）：优先直连公网中转（如阿里云 frp）经 E2EE 传输，快跳过不可达私网 IP；
+     * 3. 场景 B（室内 Wi-Fi / 热点 / USB）：公网优先；若公网未配置或短暂波动（未产生写状态未知），
+     *    平滑回退到同一已配对电脑的局域网或 USB 的同密钥 E2EE 接口（/api/exoskeleton/v1/e2ee）。
+     */
+    public static EngineJsonResponse requestEngineJsonOverPairedE2ee(
+            Context ctx,
+            ExoHostProfileStore.HostProfile hostProfile,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            int customReadTimeoutMs,
+            boolean idempotentRetryable
+    ) {
+        captureAppContext(ctx);
+        if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
+            return new EngineJsonResponse(false, 0, new JSONObject(), "NONE", "", false, "stealth_active");
+        }
+        ExoHostProfileStore.HostProfile host = hostProfile != null
+                ? hostProfile
+                : (ctx != null ? ExoHostProfileStore.getActiveHost(ctx) : null);
+        if (host == null) {
+            return new EngineJsonResponse(false, 0, new JSONObject(), "NONE", "", false, "no_host_profile");
+        }
+        if (!host.hasE2ee()) {
+            return new EngineJsonResponse(false, 0, new JSONObject(), "NONE", "", false, "e2ee_required");
+        }
+        String normMethod = (method != null && !method.trim().isEmpty())
+                ? method.trim().toUpperCase(java.util.Locale.ROOT) : "GET";
+        boolean safeFallback = idempotentRetryable || isIdempotentReadMethod(normMethod);
+        String normPath = (path != null && path.startsWith("/")) ? path : ("/" + (path != null ? path : ""));
+        String token = !host.token.isEmpty() ? host.token : (ctx != null ? ConfigManager.getHubToken(ctx) : "");
+        boolean cellularOnly = isCellularOnlyWithoutLanOrHotspot(ctx);
+        int overrideReadMs = testEngineReadTimeoutMsOverride > 0 ? testEngineReadTimeoutMsOverride : customReadTimeoutMs;
+        int remReadMs = overrideReadMs > 0 ? overrideReadMs : 32_000;
+        int localReadMs = overrideReadMs > 0 ? overrideReadMs : 25_000;
+
+        String lastErr = "unreachable";
+        int lastStatus = 0;
+
+        // 1. 优先走公网 E2EE 中转（5G / 跨网开箱即用）
+        for (String remoteBase : host.remoteUrls) {
+            EngineJsonResponse r = executeE2eeEngineRequestOnChannel(
+                    ctx, remoteBase, host.e2eeKey, host.keyId, token,
+                    normMethod, normPath, bodyJson, ExoHostProfileStore.CHANNEL_REMOTE, 3000, remReadMs);
+            if (r.ok || r.status == 401 || r.status == 403 || r.status == 404 || r.status == 409) {
+                if (r.ok) {
+                    clearUsbDirectCache();
+                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_REMOTE, remoteBase);
+                }
+                return r;
+            }
+            if (!safeFallback && r.outcomeUnknown) {
+                return r;
+            }
+            if (r.status > 0) lastStatus = r.status;
+            if (!r.error.isEmpty()) lastErr = r.error;
+        }
+
+        // 2. 公网暂波动或未配置时，平滑回退已配对电脑的局域网加密通道（仍强制 E2EE）
+        for (String lanBase : host.lanUrls) {
+            if (shouldFastSkipLanProbe(cellularOnly, lanBase)) continue;
+            EngineJsonResponse r = executeE2eeEngineRequestOnChannel(
+                    ctx, lanBase, host.e2eeKey, host.keyId, token,
+                    normMethod, normPath, bodyJson, ExoHostProfileStore.CHANNEL_LAN, 1200, localReadMs);
+            if (r.ok || r.status == 401 || r.status == 403 || r.status == 404 || r.status == 409) {
+                if (r.ok) {
+                    clearUsbDirectCache();
+                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_LAN, lanBase);
+                }
+                return r;
+            }
+            if (!safeFallback && r.outcomeUnknown) {
+                return r;
+            }
+            if (r.status > 0) lastStatus = r.status;
+            if (!r.error.isEmpty()) lastErr = r.error;
+        }
+
+        // 3. 若插着已配对 USB 隧道，也可走同密钥 E2EE 通道
+        if (host.hasUsb()) {
+            EngineJsonResponse r = executeE2eeEngineRequestOnChannel(
+                    ctx, host.usbUrl, host.e2eeKey, host.keyId, token,
+                    normMethod, normPath, bodyJson, ExoHostProfileStore.CHANNEL_USB, 600, localReadMs);
+            if (r.ok || r.status == 401 || r.status == 403 || r.status == 404 || r.status == 409) {
+                if (r.ok) {
+                    lastDetectedUsbOrigin = host.usbUrl;
+                    lastUsbDetectedAtMs = System.currentTimeMillis();
+                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_USB, host.usbUrl);
+                }
+                return r;
+            }
+            if (!safeFallback && r.outcomeUnknown) {
+                return r;
+            }
+            if (r.status > 0) lastStatus = r.status;
+            if (!r.error.isEmpty()) lastErr = r.error;
+        }
+
+        return new EngineJsonResponse(false, lastStatus, new JSONObject(), "NONE", "", true, lastErr);
+    }
+
+    /**
+     * 实测单个自建公网中转地址（如阿里云 frp：http://<ip>:<port> 或 https://<domain>）：
+     * 强制校验并复用已配对主机的 AES-256-GCM 端到端加密密钥，绝不发公网明文！
+     */
+    public static FrpProbeResult testFrpRemoteEndpoint(
+            Context ctx,
+            ExoHostProfileStore.HostProfile hostProfile,
+            String rawFrpUrl
+    ) {
+        captureAppContext(ctx);
+        if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
+            return new FrpProbeResult(false, 0, 0L, "", "", true, "当前处于隐身保护模式，已暂停连网检测");
+        }
+        String safeBase = ExoE2eeCrypto.normalizeFrpRemoteOriginOrBase(rawFrpUrl);
+        if (safeBase.isEmpty() || ConfigManager.isUsbLoopbackUrl(safeBase)) {
+            return new FrpProbeResult(false, 0, 0L, "", "", true,
+                    "地址格式有误，请输入 http://公网IP:端口 或 https://域名");
+        }
+        ExoHostProfileStore.HostProfile host = hostProfile != null
+                ? hostProfile
+                : (ctx != null ? ExoHostProfileStore.getActiveHost(ctx) : null);
+        if (host == null || !host.hasE2ee()) {
+            return new FrpProbeResult(false, 0, 0L, safeBase, "", true,
+                    "缺少已配对的端到端加密密钥，请先通过配对链接配对一次电脑");
+        }
+        String token = !host.token.isEmpty() ? host.token : (ctx != null ? ConfigManager.getHubToken(ctx) : "");
+        long startNs = System.nanoTime();
+        EngineJsonResponse r = executeE2eeEngineRequest(
+                ctx, safeBase, host.e2eeKey, host.keyId, token,
+                "GET", "/api/exoskeleton/mobile/status", null, 8_000);
+        if (!r.ok && r.status == 404) {
+            r = executeE2eeEngineRequest(
+                    ctx, safeBase, host.e2eeKey, host.keyId, token,
+                    "GET", "/api/workbench-v2/state", null, 8_000);
+        }
+        long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+        if (r.ok) {
+            String hostName = r.data.optString("hostName",
+                    r.data.optString("desktopName", host.hostName));
+            return new FrpProbeResult(true, r.status, elapsedMs, safeBase, hostName, true, "");
+        }
+        String friendlyErr;
+        if (r.status == 401 || r.status == 403) {
+            friendlyErr = "加密密钥或令牌校验未通过，请重新复制电脑端配对链接";
+        } else if (r.status == 426) {
+            friendlyErr = "公网入口要求使用端到端加密通道（请确认手机端与电脑端版本已同步）";
+        } else if (r.error != null && r.error.contains("e2ee")) {
+            friendlyErr = "端到端密文校验失败，请确认手机与电脑使用同一配对密钥";
+        } else {
+            friendlyErr = "暂未连上该公网中转地址，请检查服务器端口与电脑端 frp 客户端是否运行";
+        }
+        return new FrpProbeResult(false, r.status, elapsedMs, safeBase, host.hostName, true, friendlyErr);
+    }
+
+    private static EngineJsonResponse requestEngineJsonInternal(
+            Context ctx,
+            ExoHostProfileStore.HostProfile hostProfile,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            int customReadTimeoutMs,
+            boolean remoteE2eeOnly
+    ) {
         captureAppContext(ctx);
         if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
             return new EngineJsonResponse(false, 0, new JSONObject(), "NONE", "", false, "stealth_active");
@@ -6416,81 +4075,94 @@ public class ExoRemoteClient {
         String normMethod = (method != null && !method.trim().isEmpty())
                 ? method.trim().toUpperCase(java.util.Locale.ROOT) : "GET";
         boolean idempotentRead = isIdempotentReadMethod(normMethod);
+        // Any definite response to a targeted POST belongs to the selected computer.
+        // Only a confirmed pre-write transport failure may try the next endpoint.
+        boolean pinnedPost = !idempotentRead && bodyJson != null
+                && (!bodyJson.optString("sessionId", "").isEmpty() || !bodyJson.optString("questionId", "").isEmpty()
+                || (ProjectRoomClient.PATH.equals(path) && !bodyJson.optString("requestId", "").isEmpty()));
         String normPath = (path != null && path.startsWith("/")) ? path : ("/" + (path != null ? path : ""));
         String token = !host.token.isEmpty() ? host.token : (ctx != null ? ConfigManager.getHubToken(ctx) : "");
         boolean cellularOnly = isCellularOnlyWithoutLanOrHotspot(ctx);
         String lastErr = "unreachable";
         int lastStatus = 0;
         boolean usbAttemptedAndFailed = false;
-        int overrideReadMs = testEngineReadTimeoutMsOverride;
+        int overrideReadMs = testEngineReadTimeoutMsOverride > 0 ? testEngineReadTimeoutMsOverride : customReadTimeoutMs;
 
-        // 通道 1：USB 有线直连（最高优先级，绝不因未连 Wi-Fi 跳过）
-        List<String> usbTargets = new ArrayList<>();
-        if (host.hasUsb()) usbTargets.add(host.usbUrl);
-        String detectedUsb = getLastDetectedUsbOrigin();
-        if (!detectedUsb.isEmpty() && !usbTargets.contains(detectedUsb)) {
-            usbTargets.add(detectedUsb);
-        }
-        for (String usbBase : usbTargets) {
-            int usbReadMs = overrideReadMs > 0 ? overrideReadMs : 12_000;
-            EngineJsonResponse r = executePlainEngineRequest(
-                    ctx, usbBase, normMethod, normPath, bodyJson, token,
-                    ExoHostProfileStore.CHANNEL_USB, 450, usbReadMs);
-            if (r.ok || r.status == 401 || r.status == 403) {
-                if (r.ok) {
-                    lastDetectedUsbOrigin = usbBase;
-                    lastUsbDetectedAtMs = System.currentTimeMillis();
-                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_USB);
+        if (!remoteE2eeOnly) {
+            // 通道 1：USB 有线直连（最高优先级，绝不因未连 Wi-Fi 跳过）
+            List<String> usbTargets = new ArrayList<>();
+            if (host.hasUsb()) usbTargets.add(host.usbUrl);
+            String detectedUsb = getLastDetectedUsbOrigin();
+            if (!pinnedPost && !detectedUsb.isEmpty() && !usbTargets.contains(detectedUsb)) {
+                usbTargets.add(detectedUsb);
+            }
+            for (String usbBase : usbTargets) {
+                int usbReadMs = overrideReadMs > 0 ? overrideReadMs : 12_000;
+                EngineJsonResponse r = executePlainEngineRequest(
+                        ctx, usbBase, normMethod, normPath, bodyJson, token,
+                        ExoHostProfileStore.CHANNEL_USB, 450, usbReadMs);
+                if (r.ok || r.status == 401 || r.status == 403) {
+                    if (r.ok) {
+                        lastDetectedUsbOrigin = usbBase;
+                        lastUsbDetectedAtMs = System.currentTimeMillis();
+                        markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_USB, usbBase);
+                    }
+                    return r;
                 }
-                return r;
-            }
-            if (!idempotentRead && r.outcomeUnknown) {
-                return r;
-            }
-            usbAttemptedAndFailed = true;
-            if (r.status > 0) lastStatus = r.status;
-            if (!r.error.isEmpty()) lastErr = r.error;
-        }
-        if (usbAttemptedAndFailed) {
-            clearUsbDirectCache();
-        }
-
-        // 通道 2：局域网 Wi-Fi / 个人热点直连（纯蜂窝无热点时快跳过私网 IP 省时，热点下正常直连）
-        for (String lanBase : host.lanUrls) {
-            if (shouldFastSkipLanProbe(cellularOnly, lanBase)) continue;
-            int lanReadMs = overrideReadMs > 0 ? overrideReadMs : 15_000;
-            EngineJsonResponse r = executePlainEngineRequest(
-                    ctx, lanBase, normMethod, normPath, bodyJson, token,
-                    ExoHostProfileStore.CHANNEL_LAN, 700, lanReadMs);
-            if (r.ok || r.status == 401 || r.status == 403) {
-                if (r.ok) {
-                    clearUsbDirectCache();
-                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_LAN);
+                if ((!idempotentRead && r.outcomeUnknown) || (pinnedPost && r.status > 0)) {
+                    return r;
                 }
-                return r;
+                usbAttemptedAndFailed = true;
+                if (r.status > 0) lastStatus = r.status;
+                if (!r.error.isEmpty()) lastErr = r.error;
             }
-            if (!idempotentRead && r.outcomeUnknown) {
-                return r;
+            if (usbAttemptedAndFailed) {
+                clearUsbDirectCache();
             }
-            if (r.status > 0) lastStatus = r.status;
-            if (!r.error.isEmpty()) lastErr = r.error;
+
+            // 通道 2：局域网 Wi-Fi / 个人热点直连（纯蜂窝无热点时快跳过私网 IP 省时，热点下正常直连）
+            for (String lanBase : host.lanUrls) {
+                if (shouldFastSkipLanProbe(cellularOnly, lanBase)) continue;
+                int lanReadMs = overrideReadMs > 0 ? overrideReadMs : 15_000;
+                EngineJsonResponse r = executePlainEngineRequest(
+                        ctx, lanBase, normMethod, normPath, bodyJson, token,
+                        ExoHostProfileStore.CHANNEL_LAN, 700, lanReadMs);
+                if (r.ok || r.status == 401 || r.status == 403) {
+                    if (r.ok) {
+                        clearUsbDirectCache();
+                        markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_LAN, lanBase);
+                    }
+                    return r;
+                }
+                if ((!idempotentRead && r.outcomeUnknown) || (pinnedPost && r.status > 0)) {
+                    return r;
+                }
+                if (r.status > 0) lastStatus = r.status;
+                if (!r.error.isEmpty()) lastErr = r.error;
+            }
         }
 
-        // 通道 3：远程加密直连引擎（Tailscale / IPv6 / Cloudflare 隧道，4G/5G 畅通无阻）
+        // 通道 3：公网 frp / 远程加密直连引擎（所有公网请求强制走 exo-e2ee-v1 AES-256-GCM 加密，绝不发公网明文！）
         for (String remoteBase : host.remoteUrls) {
-            int remReadMs = overrideReadMs > 0 ? overrideReadMs : 20_000;
+            int remReadMs = overrideReadMs > 0 ? overrideReadMs : 22_000;
+            boolean isPublicPlainHttp = ExoE2eeCrypto.isPublicPlainHttpUrl(remoteBase);
+            if (!host.hasE2ee() && (isPublicPlainHttp || remoteE2eeOnly)) {
+                lastErr = "e2ee_required_for_public_frp";
+                continue;
+            }
             EngineJsonResponse r = host.hasE2ee()
-                    ? executeE2eeEngineRequest(ctx, remoteBase, host.e2eeKey, host.keyId, token, normMethod, normPath, bodyJson)
+                    ? executeE2eeEngineRequest(ctx, remoteBase, host.e2eeKey, host.keyId, token,
+                            normMethod, normPath, bodyJson, remReadMs)
                     : executePlainEngineRequest(ctx, remoteBase, normMethod, normPath, bodyJson, token,
                             ExoHostProfileStore.CHANNEL_REMOTE, 2500, remReadMs);
             if (r.ok || r.status == 401 || r.status == 403) {
                 if (r.ok) {
                     clearUsbDirectCache();
-                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_REMOTE);
+                    markEngineHostOnline(ctx, host.hostId, ExoHostProfileStore.CHANNEL_REMOTE, remoteBase);
                 }
                 return r;
             }
-            if (!idempotentRead && r.outcomeUnknown) {
+            if ((!idempotentRead && r.outcomeUnknown) || (pinnedPost && r.status > 0)) {
                 return r;
             }
             if (r.status > 0) lastStatus = r.status;
@@ -6499,6 +4171,7 @@ public class ExoRemoteClient {
 
         if (lastStatus != 401 && lastStatus != 403) {
             clearUsbDirectCache();
+            clearActiveEngineChannelCache();
             markDesktopOffline();
             if (ctx != null) {
                 ExoHostProfileStore.updateLastChannelStatus(
@@ -6508,7 +4181,7 @@ public class ExoRemoteClient {
         return new EngineJsonResponse(false, lastStatus, new JSONObject(), "NONE", "", false, lastErr);
     }
 
-    private static EngineJsonResponse executePlainEngineRequest(
+    static EngineJsonResponse executePlainEngineRequest(
             Context ctx,
             String baseOrigin,
             String method,
@@ -6542,7 +4215,9 @@ public class ExoRemoteClient {
                 if (resp.body != null && resp.body.trim().startsWith("[")) {
                     try {
                         parsed.put("value", new JSONArray(resp.body.trim()));
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable err) {
+                        logWarn("CoreNet", "parsePlainJsonArrayBody", err);
+                    }
                 }
             }
             boolean ok = resp.code >= 200 && resp.code < 300;
@@ -6569,52 +4244,93 @@ public class ExoRemoteClient {
             String path,
             JSONObject bodyJson
     ) {
-        String safeBase = ExoE2eeCrypto.normalizeEngineOriginOrBase(remoteBase);
+        int defaultReadMs = testEngineReadTimeoutMsOverride > 0 ? testEngineReadTimeoutMsOverride : 22_000;
+        return executeE2eeEngineRequest(
+                ctx, remoteBase, e2eeKeyB64, keyId, token, method, path, bodyJson, defaultReadMs);
+    }
+
+    static EngineJsonResponse executeE2eeEngineRequest(
+            Context ctx,
+            String remoteBase,
+            String e2eeKeyB64,
+            String keyId,
+            String token,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            int readTimeoutMs
+    ) {
+        return executeE2eeEngineRequestOnChannel(
+                ctx, remoteBase, e2eeKeyB64, keyId, token, method, path, bodyJson,
+                ExoHostProfileStore.CHANNEL_REMOTE, 2500, readTimeoutMs);
+    }
+
+    static EngineJsonResponse executeE2eeEngineRequestOnChannel(
+            Context ctx,
+            String originBase,
+            String e2eeKeyB64,
+            String keyId,
+            String token,
+            String method,
+            String path,
+            JSONObject bodyJson,
+            String channelTag,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) {
+        String safeChannel = (channelTag != null && !channelTag.isEmpty())
+                ? channelTag : ExoHostProfileStore.CHANNEL_REMOTE;
+        String safeBase = ExoE2eeCrypto.normalizeFrpRemoteOriginOrBase(originBase);
         if (safeBase.isEmpty()) {
-            return new EngineJsonResponse(false, 0, new JSONObject(), ExoHostProfileStore.CHANNEL_REMOTE, "", true, "invalid_remote_url");
+            return new EngineJsonResponse(false, 0, new JSONObject(), safeChannel, "", true, "invalid_remote_url");
         }
         try {
             ExoE2eeCrypto.EncryptedEnvelope env = ExoE2eeCrypto.encryptRequestEnvelope(
                     e2eeKeyB64, keyId, token, method, path, bodyJson);
             String endpoint = safeBase + ExoE2eeCrypto.E2EE_ENDPOINT_PATH;
             byte[] wireBytes = env.bodyJson.toString().getBytes(StandardCharsets.UTF_8);
-            int readMs = testEngineReadTimeoutMsOverride > 0 ? testEngineReadTimeoutMsOverride : 22_000;
-            HttpWireResponse resp = executeHttpRequest(ctx, endpoint, "POST", env.headers, wireBytes, 2500, readMs);
+            int effectiveReadMs = readTimeoutMs > 0
+                    ? readTimeoutMs
+                    : (testEngineReadTimeoutMsOverride > 0 ? testEngineReadTimeoutMsOverride : 22_000);
+            int effectiveConnectMs = connectTimeoutMs > 0 ? connectTimeoutMs : 2500;
+            HttpWireResponse resp = executeHttpRequest(ctx, endpoint, "POST", env.headers, wireBytes, effectiveConnectMs, effectiveReadMs);
             JSONObject wireJson = parseJsonSafe(resp.body);
             if (resp.code == 401 || resp.code == 403) {
                 return new EngineJsonResponse(false, resp.code, wireJson != null ? wireJson : new JSONObject(),
-                        ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true,
+                        safeChannel, safeBase, true,
                         wireJson != null ? wireJson.optString("error", "unauthorized") : "unauthorized");
             }
             if (resp.code < 200 || resp.code >= 300 || wireJson == null) {
                 return new EngineJsonResponse(false, resp.code, wireJson != null ? wireJson : new JSONObject(),
-                        ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true, "http_" + resp.code);
+                        safeChannel, safeBase, true, "http_" + resp.code);
             }
             ExoE2eeCrypto.DecryptedResponse dec = ExoE2eeCrypto.decryptResponseEnvelope(
                     e2eeKeyB64, keyId, env.nonce, wireJson);
             boolean ok = dec.status >= 200 && dec.status < 300;
             String err = ok ? "" : dec.data.optString("error", "engine_status_" + dec.status);
             return new EngineJsonResponse(ok, dec.status, dec.data,
-                    ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true, err);
+                    safeChannel, safeBase, true, err);
         } catch (SecurityException se) {
             return new EngineJsonResponse(false, 0, new JSONObject(),
-                    ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true,
+                    safeChannel, safeBase, true,
                     se.getMessage() != null ? se.getMessage() : "e2ee_security_error");
         } catch (HttpDispatchException hde) {
             boolean unknown = hde.requestSent && !isIdempotentReadMethod(method);
             String msg = hde.getMessage() != null ? hde.getMessage() : "io_error";
             String err = unknown ? ("post_outcome_unknown: " + msg) : msg;
             return new EngineJsonResponse(false, 0, new JSONObject(),
-                    ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true, err, unknown);
+                    safeChannel, safeBase, true, err, unknown);
         } catch (Throwable t) {
             return new EngineJsonResponse(false, 0, new JSONObject(),
-                    ExoHostProfileStore.CHANNEL_REMOTE, safeBase, true,
+                    safeChannel, safeBase, true,
                     t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
         }
     }
 
-    private static void markEngineHostOnline(Context ctx, String hostId, String channel) {
+    private static void markEngineHostOnline(Context ctx, String hostId, String channel, String endpointUsed) {
         markDesktopOnline();
+        lastActiveEngineChannel = channel != null ? channel : ExoHostProfileStore.CHANNEL_OFFLINE;
+        lastActiveEngineEndpoint = endpointUsed != null ? endpointUsed.trim() : "";
         long now = System.currentTimeMillis();
         if (ctx != null) {
             ConfigManager.setHubLastOnlineAt(ctx, now);
@@ -6624,549 +4340,242 @@ public class ExoRemoteClient {
 
     // ---- 4 个引擎级原生多宿主 API ----
 
+    /** One read-only USB check. Never retry over Wi-Fi, remote tunnels, or an unrelated saved phone profile. */
+    /** One read-only USB check. Never retry over Wi-Fi, remote tunnels, or an unrelated saved phone profile. */
+    static String checkPairedUsb(Context ctx, ExoHostProfileStore.HostProfile host) {
+        return ExoApprovalAndStatusClient.checkPairedUsb(ctx, host);
+    }
+
     public static EngineStatusResult fetchEngineStatus(Context ctx, ExoHostProfileStore.HostProfile hostProfile) {
-        EngineJsonResponse r = requestEngineJson(ctx, hostProfile, "GET", "/api/exoskeleton/mobile/status", null);
-        if (!r.ok) {
-            return new EngineStatusResult(false, r.status, "", "", r.channelUsed, r.encrypted,
-                    Collections.emptyList(), null, Collections.emptyList(), Collections.emptyList(), r.error);
-        }
-        JSONObject d = r.data;
-        String hostId = d.optString("hostId", hostProfile != null ? hostProfile.hostId : "");
-        String hostName = d.optString("hostName", d.optString("desktopName",
-                hostProfile != null ? hostProfile.hostName : ""));
-        if (ctx != null && !hostName.trim().isEmpty()) {
-            ConfigManager.saveDesktopName(ctx, hostName.trim());
-        }
-        List<AgentHostInfo> hosts = parseAgentHostsArray(d.optJSONArray("hosts"));
-        TaskGlassInfo glass = parseTaskGlass(d.optJSONObject("taskGlass"));
-        List<EngineQuestion> questions = parseEngineQuestions(d.optJSONArray("questions"));
-        JSONArray resolvedArr = d.optJSONArray("recentlyResolvedApprovals");
-        if (resolvedArr == null) resolvedArr = d.optJSONArray("resolvedApprovals");
-        if (resolvedArr == null) resolvedArr = d.optJSONArray("resolvedQuestionIds");
-        List<String> resolvedIds = parseResolvedApprovalIds(resolvedArr);
-        return new EngineStatusResult(true, r.status, hostId, hostName, r.channelUsed, r.encrypted,
-                hosts, glass, questions, resolvedIds, "");
+        return ExoApprovalAndStatusClient.fetchEngineStatus(ctx, hostProfile);
     }
 
     public static EngineHostsResult fetchEngineHosts(Context ctx, ExoHostProfileStore.HostProfile hostProfile) {
-        EngineJsonResponse r = requestEngineJson(ctx, hostProfile, "GET", "/api/exoskeleton/mobile/hosts", null);
-        if (!r.ok) {
-            return new EngineHostsResult(false, r.status, r.channelUsed, r.encrypted, Collections.emptyList(), r.error);
-        }
-        JSONArray arr = r.data.optJSONArray("hosts");
-        if (arr == null && r.data.opt("value") instanceof JSONArray) {
-            arr = (JSONArray) r.data.opt("value");
-        }
-        List<AgentHostInfo> hosts = parseAgentHostsArray(arr);
-        return new EngineHostsResult(true, r.status, r.channelUsed, r.encrypted, hosts, "");
+        return ExoApprovalAndStatusClient.fetchEngineHosts(ctx, hostProfile);
     }
 
     public static EngineChatResult sendEngineChat(
-            Context ctx,
-            ExoHostProfileStore.HostProfile hostProfile,
-            String targetHostId,
-            String text
-    ) {
-        String cleanTarget = (targetHostId != null && !targetHostId.trim().isEmpty())
-                ? targetHostId.trim() : ExoHostProfileStore.DEFAULT_AGENT_HOST_ID;
-        JSONObject body = new JSONObject();
-        try {
-            body.put("targetHostId", cleanTarget);
-            body.put("text", text != null ? text : "");
-        } catch (Throwable ignored) {}
-        EngineJsonResponse r = requestEngineJson(ctx, hostProfile, "POST", "/api/exoskeleton/mobile/chat", body);
-        if (!r.ok) {
-            return new EngineChatResult(false, r.status, "", "", "", false, "",
-                    r.channelUsed, r.encrypted, Collections.emptyList(), Collections.emptyList(),
-                    r.outcomeUnknown, r.error);
-        }
-        JSONObject d = r.data;
-        boolean ok = d.optBoolean("ok", true);
-        String respHostId = d.optString("hostId", cleanTarget);
-        String respHostName = resolveFriendlyAgentHostName(d, respHostId);
-        if (respHostName.isEmpty()) {
-            respHostName = ExoHostProfileStore.resolveDefaultAgentLabel(respHostId);
-        }
-        String reply = d.optString("reply", d.optString("message", ""));
-        boolean queued = d.optBoolean("queued", false);
-        String taskId = d.optString("taskId", d.optString("requestId", ""));
-        List<EngineQuestion> questions = parseEngineQuestions(d.optJSONArray("questions"));
-        JSONArray memRefArr = d.optJSONArray("memoryRefs");
-        if (memRefArr == null) memRefArr = d.optJSONArray("memory_refs");
-        List<MemoryRef> memoryRefs = parseMemoryRefs(memRefArr);
-        String err = ok ? "" : d.optString("error", "chat_rejected");
-        return new EngineChatResult(ok, r.status, respHostId, respHostName, reply, queued, taskId,
-                r.channelUsed, r.encrypted, questions, memoryRefs, false, err);
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile, String targetHostId, String text) {
+        return sendEngineChat(ctx, hostProfile, targetHostId, "", text);
+    }
+
+    public static EngineChatResult sendEngineChat(
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile, String targetHostId, String sessionId, String text) {
+        return sendEngineChat(ctx, hostProfile, targetHostId, sessionId, "", text, UUID.randomUUID().toString());
+    }
+
+    static JSONObject engineChatBody(String host, String sid, String workspace, String text, String requestId) {
+        return ExoApprovalAndStatusClient.engineChatBody(host, sid, workspace, text, requestId);
+    }
+
+    public static EngineChatResult sendEngineChat(Context ctx, ExoHostProfileStore.HostProfile hostProfile,
+            String targetHostId, String sessionId, String workspaceDir, String text, String requestId) {
+        return ExoApprovalAndStatusClient.sendEngineChat(ctx, hostProfile, targetHostId, sessionId, workspaceDir, text, requestId);
     }
 
     public static EngineApprovalResult submitEngineApproval(
-            Context ctx,
-            ExoHostProfileStore.HostProfile hostProfile,
-            String questionId,
-            String choice,
-            String note
-    ) {
-        JSONObject body = new JSONObject();
-        try {
-            body.put("questionId", questionId != null ? questionId.trim() : "");
-            body.put("choice", choice != null ? choice.trim() : "");
-            body.put("note", note != null ? note.trim() : "");
-        } catch (Throwable ignored) {}
-        EngineJsonResponse r = requestEngineJson(ctx, hostProfile, "POST", "/api/exoskeleton/mobile/approve", body);
-        if (!r.ok) {
-            return new EngineApprovalResult(false, r.status, "", r.error);
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile, String questionId, String choice, String note) {
+        return submitEngineApproval(ctx, hostProfile, questionId, choice, note, "");
+    }
+
+    public static EngineApprovalResult submitEngineApproval(
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile,
+            String questionId, String choice, String note, String seenArtifactVersion) {
+        return submitEngineApproval(ctx, hostProfile, questionId, choice, note, seenArtifactVersion, "");
+    }
+
+    public static EngineApprovalResult submitEngineApproval(Context ctx, ExoHostProfileStore.HostProfile hostProfile,
+            String questionId, String choice, String note, String seenArtifactVersion, String workspaceDir) {
+        return ExoApprovalAndStatusClient.submitEngineApproval(
+                ctx, hostProfile, questionId, choice, note, seenArtifactVersion, workspaceDir);
+    }
+
+    static EngineApprovalResult parseEngineApprovalResponse(EngineJsonResponse r) {
+        return ExoApprovalAndStatusClient.parseEngineApprovalResponse(r);
+    }
+
+    public static final class UsbIgniteResult {
+        public final boolean ok;
+        public final int httpStatus;
+        public final String status;
+        public final String serial;
+        public final boolean hubAlive;
+        public final int hubPid;
+        public final boolean tcpip5555Enabled;
+        public final String message;
+        public final String error;
+
+        public UsbIgniteResult(
+                boolean ok,
+                int httpStatus,
+                String status,
+                String serial,
+                boolean hubAlive,
+                int hubPid,
+                boolean tcpip5555Enabled,
+                String message,
+                String error
+        ) {
+            this.ok = ok;
+            this.httpStatus = httpStatus;
+            this.status = status != null ? status : "";
+            this.serial = serial != null ? serial : "";
+            this.hubAlive = hubAlive;
+            this.hubPid = Math.max(0, hubPid);
+            this.tcpip5555Enabled = tcpip5555Enabled;
+            this.message = message != null ? message : "";
+            this.error = error != null ? error : "";
         }
-        boolean ok = r.data.optBoolean("ok", true);
-        String msg = r.data.optString("message", ok ? "已提交你的选择" : "");
-        String err = ok ? "" : r.data.optString("error", "approve_failed");
-        return new EngineApprovalResult(ok, r.status, msg, err);
+    }
+
+    /**
+     * 请求已连接的电脑外骨骼中枢通过本机 USB ADB 免 Wi-Fi 点亮手机端后台副屏（sm_shz_hub + 可选 tcpip 5555）。
+     * 自动复用 USB/LAN/公网 frp 端到端加密通道，纯 4G/5G 无 Wi-Fi 场景也能一次激活。
+     */
+    public static UsbIgniteResult requestDesktopUsbIgniteBgDisplay(
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile) {
+        return ExoMobileFilesClient.requestDesktopUsbIgniteBgDisplay(ctx, hostProfile);
+    }
+
+    public static UsbIgniteResult parseUsbIgniteResponse(EngineJsonResponse r) {
+        return ExoMobileFilesClient.parseUsbIgniteResponse(r);
+    }
+
+    public static UsbIgniteResult parseUsbIgniteJson(
+            JSONObject data, int httpStatus, boolean transportOk, String fallbackErr) {
+        return ExoMobileFilesClient.parseUsbIgniteJson(data, httpStatus, transportOk, fallbackErr);
+    }
+
+    public static final class DesktopFileEntry {
+        public final String fileId;
+        public final String name;
+        public final String ext;
+        public final String mime;
+        public final long size;
+        public final String modifiedAt;
+        public final String folderLabel;
+        public final boolean isImage;
+        public final boolean isPdf;
+
+        public DesktopFileEntry(
+                String fileId, String name, String ext, String mime, long size,
+                String modifiedAt, String folderLabel, boolean isImage, boolean isPdf
+        ) {
+            this.fileId = fileId != null ? fileId : "";
+            this.name = name != null ? name : "";
+            this.ext = ext != null ? ext : "";
+            this.mime = mime != null ? mime : "application/octet-stream";
+            this.size = Math.max(0L, size);
+            this.modifiedAt = modifiedAt != null ? modifiedAt : "";
+            this.folderLabel = folderLabel != null ? folderLabel : "";
+            this.isImage = isImage;
+            this.isPdf = isPdf;
+        }
+    }
+
+    public static final class DesktopFileListResult {
+        public final boolean ok;
+        public final List<DesktopFileEntry> files;
+        public final String error;
+        public final String channelUsed;
+        public final boolean encrypted;
+
+        public DesktopFileListResult(boolean ok, List<DesktopFileEntry> files, String error) {
+            this(ok, files, error, "", false);
+        }
+
+        public DesktopFileListResult(boolean ok, List<DesktopFileEntry> files, String error, String channelUsed, boolean encrypted) {
+            this.ok = ok;
+            this.files = files != null ? Collections.unmodifiableList(files) : Collections.emptyList();
+            this.error = error != null ? error : "";
+            this.channelUsed = channelUsed != null ? channelUsed : "";
+            this.encrypted = encrypted;
+        }
+    }
+
+    public static final class DesktopFileDownloadResult {
+        public final boolean ok;
+        public final String fileId;
+        public final String name;
+        public final String mime;
+        public final byte[] bytes;
+        public final boolean isImage;
+        public final boolean isPdf;
+        public final String error;
+
+        public DesktopFileDownloadResult(
+                boolean ok, String fileId, String name, String mime, byte[] bytes,
+                boolean isImage, boolean isPdf, String error
+        ) {
+            this.ok = ok;
+            this.fileId = fileId != null ? fileId : "";
+            this.name = name != null ? name : "";
+            this.mime = mime != null ? mime : "application/octet-stream";
+            this.bytes = bytes != null ? bytes : new byte[0];
+            this.isImage = isImage;
+            this.isPdf = isPdf;
+            this.error = error != null ? error : "";
+        }
+    }
+
+    public static DesktopFileListResult listDesktopRecentFiles(
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile, String query, String kind) {
+        return ExoMobileFilesClient.listDesktopRecentFiles(ctx, hostProfile, query, kind);
+    }
+
+    public static DesktopFileDownloadResult downloadDesktopFile(
+            Context ctx, ExoHostProfileStore.HostProfile hostProfile, String fileId) {
+        return ExoMobileFilesClient.downloadDesktopFile(ctx, hostProfile, fileId);
     }
 
     static String cleanHumanHostMeta(String raw) {
-        if (raw == null) return "";
-        String s = MonoIcons.stripColorEmoji(raw).trim();
-        if (s.isEmpty()) return "";
-        if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
-            return "";
-        }
-        s = INTERNAL_URL_PATTERN.matcher(s).replaceAll("");
-        s = LOOPBACK_HOST_PATTERN.matcher(s).replaceAll("");
-        s = s.replace("{", "").replace("}", "").replaceAll("\\s+", " ").trim();
-        if (s.endsWith(":") || s.endsWith("·") || s.endsWith("/")) {
-            s = s.substring(0, s.length() - 1).trim();
-        }
-        return s;
+        return ExoApprovalAndStatusClient.cleanHumanHostMeta(raw);
     }
 
     static String sanitizeProvideLabel(Object rawElement) {
-        if (rawElement == null || JSONObject.NULL.equals(rawElement)) return "";
-        JSONObject obj = null;
-        if (rawElement instanceof JSONObject) {
-            obj = (JSONObject) rawElement;
-        } else {
-            String s = String.valueOf(rawElement).trim();
-            if (s.isEmpty()) return "";
-            if (s.startsWith("{") && s.endsWith("}")) {
-                obj = parseJsonSafe(s);
-                if (obj == null) return "";
-            } else {
-                String cleaned = cleanHumanHostMeta(s);
-                if (cleaned.isEmpty() || cleaned.contains("\":")) return "";
-                return cleaned.length() > 36 ? cleaned.substring(0, 35).trim() + "…" : cleaned;
-            }
-        }
-        if (obj != null) {
-            String[] keys = {"label", "title", "description", "name", "id"};
-            for (String k : keys) {
-                String val = obj.optString(k, "").trim();
-                if (val.isEmpty()) continue;
-                String cleaned = cleanHumanHostMeta(val);
-                if (!cleaned.isEmpty() && !cleaned.contains("\":")) {
-                    return cleaned.length() > 36 ? cleaned.substring(0, 35).trim() + "…" : cleaned;
-                }
-            }
-        }
-        return "";
+        return ExoApprovalAndStatusClient.sanitizeProvideLabel(rawElement);
     }
 
     public static String formatHostSubtitle(AgentHostInfo item) {
-        if (item == null) return "";
-        String mode = cleanHumanHostMeta(item.mode);
-        List<String> labels = new ArrayList<>();
-        for (String p : item.provides) {
-            String clean = sanitizeProvideLabel(p);
-            if (!clean.isEmpty() && !labels.contains(clean)) {
-                labels.add(clean);
-            }
-        }
-        String capSummary = "";
-        if (labels.size() == 1) {
-            capSummary = labels.get(0);
-        } else if (labels.size() == 2 && (labels.get(0).length() + labels.get(1).length()) <= 24) {
-            capSummary = labels.get(0) + " / " + labels.get(1);
-        } else if (labels.size() >= 2) {
-            capSummary = "支持 " + labels.size() + " 项能力";
-        }
-        if (!mode.isEmpty() && !capSummary.isEmpty()) {
-            return mode + " · " + capSummary;
-        }
-        return !capSummary.isEmpty() ? capSummary : mode;
+        return ExoApprovalAndStatusClient.formatHostSubtitle(item);
     }
 
     static String resolveFriendlyAgentHostName(JSONObject item, String hostId) {
-        String cleanId = hostId != null ? hostId.trim() : "";
-        if (item == null) {
-            return cleanId;
-        }
-        String[] keys = {"displayName", "display_name", "hostName", "label", "name"};
-        String firstNonEmpty = "";
-        for (String k : keys) {
-            String raw = item.optString(k, "");
-            String cleaned = MonoIcons.stripColorEmoji(raw).trim();
-            if (cleaned.isEmpty()) continue;
-            if (firstNonEmpty.isEmpty()) firstNonEmpty = cleaned;
-            if (cleanId.isEmpty() || !cleaned.equalsIgnoreCase(cleanId)) {
-                return cleaned;
-            }
-        }
-        return !firstNonEmpty.isEmpty() ? firstNonEmpty : cleanId;
+        return ExoApprovalAndStatusClient.resolveFriendlyAgentHostName(item, hostId);
     }
 
     static List<AgentHostInfo> parseAgentHostsArray(JSONArray arr) {
-        List<AgentHostInfo> out = new ArrayList<>();
-        if (arr == null) return out;
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject item = arr.optJSONObject(i);
-            if (item == null) continue;
-            String id = item.optString("hostId", item.optString("id", "")).trim();
-            if (id.isEmpty()) continue;
-            String name = resolveFriendlyAgentHostName(item, id);
-            boolean callable = item.optBoolean("callable", true);
-            List<String> provides = new ArrayList<>();
-            JSONArray pa = item.optJSONArray("provides");
-            if (pa != null) {
-                for (int j = 0; j < pa.length(); j++) {
-                    String pv = sanitizeProvideLabel(pa.opt(j));
-                    if (!pv.isEmpty() && !provides.contains(pv)) {
-                        provides.add(pv);
-                    }
-                }
-            }
-            String mode = cleanHumanHostMeta(item.optString("mode", ""));
-            String status = item.optString("status", callable ? "在线" : "离线");
-            out.add(new AgentHostInfo(id, name, callable, provides, mode, status));
-        }
-        return out;
+        return ExoApprovalAndStatusClient.parseAgentHostsArray(arr);
     }
 
     static List<MemoryRef> parseMemoryRefs(JSONArray arr) {
-        List<MemoryRef> out = new ArrayList<>();
-        if (arr == null) return out;
-        Set<String> seen = new LinkedHashSet<>();
-        for (int i = 0; i < arr.length(); i++) {
-            Object raw = arr.opt(i);
-            if (raw == null || JSONObject.NULL.equals(raw)) continue;
-            if (raw instanceof JSONObject) {
-                JSONObject o = (JSONObject) raw;
-                String id = o.optString("id", o.optString("cardId", "")).trim();
-                String path = o.optString("path", o.optString("remotePath", "")).trim();
-                String title = o.optString("title", o.optString("label", "")).trim();
-                String summary = o.optString("summary",
-                        o.optString("excerpt", o.optString("text", o.optString("content", "")))).trim();
-                String category = o.optString("category", o.optString("domain", "")).trim();
-                boolean stale = o.optBoolean("stale", false);
-                if (id.isEmpty() && path.isEmpty() && title.isEmpty() && summary.isEmpty()) continue;
-                String key = !path.isEmpty() ? path : (!id.isEmpty() ? id : (title + "|" + summary));
-                if (!seen.add(key)) continue;
-                out.add(new MemoryRef(id, path, title, summary, category, stale));
-            } else {
-                String s = MonoIcons.stripColorEmoji(String.valueOf(raw)).trim();
-                if (s.isEmpty() || !seen.add(s)) continue;
-                String path = s.startsWith("cortex/") ? s : "";
-                out.add(new MemoryRef(s, path, s, s, "电脑记忆", false));
-            }
-        }
-        return out;
+        return ExoApprovalAndStatusClient.parseMemoryRefs(arr);
     }
 
     static List<String> parseResolvedApprovalIds(JSONArray arr) {
-        List<String> out = new ArrayList<>();
-        if (arr == null) return out;
-        Set<String> seen = new LinkedHashSet<>();
-        for (int i = 0; i < arr.length(); i++) {
-            Object raw = arr.opt(i);
-            if (raw == null || JSONObject.NULL.equals(raw)) continue;
-            String id = "";
-            if (raw instanceof JSONObject) {
-                JSONObject o = (JSONObject) raw;
-                id = o.optString("questionId", o.optString("approvalId", o.optString("id", ""))).trim();
-            } else {
-                id = String.valueOf(raw).trim();
-            }
-            if (!id.isEmpty() && seen.add(id)) {
-                out.add(id);
-            }
-        }
-        return out;
+        return ExoApprovalAndStatusClient.parseResolvedApprovalIds(arr);
     }
 
-    private static TaskGlassInfo parseTaskGlass(JSONObject obj) {
-        if (obj == null) return null;
-        boolean active = obj.optBoolean("active", false);
-        String hostName = obj.optString("displayName",
-                obj.optString("hostName", obj.optString("actor", "")));
-        String summary = obj.optString("summary", obj.optString("title", ""));
-        String detail = obj.optString("detail", obj.optString("step", ""));
-        long elapsedMs = obj.optLong("elapsedMs", 0L);
-        int progressMax = obj.optInt("progressMax", obj.optInt("totalSteps", obj.optInt("max", 0)));
-        int progressCur = obj.optInt("progressCurrent", obj.optInt("currentStep", obj.optInt("progress", 0)));
-        if (!active && summary.isEmpty()) return null;
-        return new TaskGlassInfo(active, hostName, summary, detail, elapsedMs, progressCur, progressMax);
-    }
-
-    private static List<EngineQuestion> parseEngineQuestions(JSONArray arr) {
-        List<EngineQuestion> out = new ArrayList<>();
-        if (arr == null) return out;
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject q = arr.optJSONObject(i);
-            if (q == null) continue;
-            String qid = q.optString("questionId", q.optString("id", "")).trim();
-            if (qid.isEmpty()) continue;
-            String title = q.optString("title", q.optString("question", q.optString("prompt", "")));
-            String detail = q.optString("detail", q.optString("context", ""));
-            String hostName = q.optString("displayName",
-                    q.optString("hostName", q.optString("sourceHost", "")));
-            List<String> opts = new ArrayList<>();
-            JSONArray oa = q.optJSONArray("options");
-            if (oa != null) {
-                for (int j = 0; j < oa.length(); j++) {
-                    Object rawOpt = oa.opt(j);
-                    if (rawOpt instanceof JSONObject) {
-                        String lbl = ((JSONObject) rawOpt).optString("label",
-                                ((JSONObject) rawOpt).optString("value", "")).trim();
-                        if (!lbl.isEmpty()) opts.add(lbl);
-                    } else if (rawOpt != null) {
-                        String lbl = String.valueOf(rawOpt).trim();
-                        if (!lbl.isEmpty()) opts.add(lbl);
-                    }
-                }
-            }
-            if (opts.isEmpty()) {
-                opts.add("同意继续");
-                opts.add("暂不执行");
-            }
-            out.add(new EngineQuestion(qid, title, detail, hostName, opts));
-        }
-        return out;
-    }
-
-    // ---- UDP 8956 热点/Wi-Fi 零延迟发现与已配对自动重连 ----
+    // ---- UDP 8956 热点/Wi-Fi 零延迟发现与已配对自动重连（已委托 ExoPairingDiscoveryClient） ----
 
     public static String buildExoDiscoverPacket(String nonce) {
-        String safeNonce = (nonce != null && !nonce.trim().isEmpty())
-                ? nonce.trim() : ExoE2eeCrypto.generateRandomNonceHex();
-        JSONObject obj = new JSONObject();
-        try {
-            obj.put("type", "exo_discover");
-            obj.put("v", 1);
-            obj.put("nonce", safeNonce);
-        } catch (Throwable ignored) {}
-        return obj.toString();
+        return ExoPairingDiscoveryClient.buildExoDiscoverPacket(nonce);
     }
 
     public static DiscoveredEngineHost parseExoDiscoverAck(String jsonBody, String senderIp, String expectedNonce) {
-        if (jsonBody == null || jsonBody.trim().isEmpty()) return null;
-        JSONObject obj = parseJsonSafe(jsonBody);
-        if (obj == null) return null;
-        String type = obj.optString("type", "").trim();
-        if (!"exo_discover_ack".equals(type)) return null;
-        String ackNonce = obj.optString("nonce", "").trim();
-        if (expectedNonce != null && !expectedNonce.trim().isEmpty() && !ackNonce.isEmpty()
-                && !expectedNonce.trim().equals(ackNonce)) {
-            return null;
-        }
-
-        String hostId = obj.optString("hostId", "").trim();
-        String hostName = obj.optString("hostName", obj.optString("desktopName", "")).trim();
-        String keyId = obj.optString("keyId", "").trim().toLowerCase(java.util.Locale.ROOT);
-        String usbUrl = ExoE2eeCrypto.normalizeEngineOriginOrBase(obj.optString("usbUrl", ""));
-
-        Set<String> lanSet = new LinkedHashSet<>();
-        JSONArray lanArr = obj.optJSONArray("lanUrls");
-        if (lanArr != null) {
-            for (int i = 0; i < lanArr.length(); i++) {
-                String u = ExoE2eeCrypto.normalizeEngineOriginOrBase(lanArr.optString(i, ""));
-                if (!u.isEmpty() && !ConfigManager.isUsbLoopbackUrl(u)) lanSet.add(u);
-            }
-        }
-        int port = obj.optInt("port", 0);
-        if (senderIp != null && !senderIp.trim().isEmpty() && isLocalOrVirtualLanHost(senderIp)) {
-            int p = port > 0 ? port : DEFAULT_ENGINE_PORT;
-            String fromSender = "http://" + senderIp.trim() + ":" + p;
-            if (lanSet.isEmpty()) {
-                lanSet.add(fromSender);
-            }
-        }
-
-        Set<String> remSet = new LinkedHashSet<>();
-        JSONArray remArr = obj.optJSONArray("remoteUrls");
-        if (remArr != null) {
-            for (int i = 0; i < remArr.length(); i++) {
-                String u = ExoE2eeCrypto.normalizeEngineOriginOrBase(remArr.optString(i, ""));
-                if (!u.isEmpty() && !ConfigManager.isUsbLoopbackUrl(u)) remSet.add(u);
-            }
-        }
-
-        if (lanSet.isEmpty() && remSet.isEmpty() && hostId.isEmpty()) return null;
-        return new DiscoveredEngineHost(
-                hostId,
-                hostName,
-                keyId,
-                new ArrayList<>(lanSet),
-                usbUrl,
-                new ArrayList<>(remSet),
-                senderIp
-        );
+        return ExoPairingDiscoveryClient.parseExoDiscoverAck(jsonBody, senderIp, expectedNonce);
     }
 
-    /**
-     * 向所有热点/Wi-Fi 活跃 IPv4 网卡的子网广播地址与 255.255.255.255 发送 UDP:8956 exo_discover，
-     * 短超时 1200ms 内收集桌面引擎回包（彻底绕开 Android 10+ /proc/net/arp 限制与 TUN VPN 劫持）。
-     */
     public static List<DiscoveredEngineHost> discoverEnginesViaUdp8956(Context ctx, int timeoutMs) {
-        if (ctx != null && ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return Collections.emptyList();
-        }
-        int effectiveTimeout = Math.max(300, Math.min(3000, timeoutMs));
-        String nonce = ExoE2eeCrypto.generateRandomNonceHex();
-        byte[] packetBytes = buildExoDiscoverPacket(nonce).getBytes(StandardCharsets.UTF_8);
-        Map<String, DiscoveredEngineHost> deduped = new LinkedHashMap<>();
-
-        List<LocalLanInterface> ifaces = listActiveLocalLanInterfaces();
-        Set<String> selfIps = new LinkedHashSet<>();
-        for (LocalLanInterface li : ifaces) {
-            if (li.inet4 != null) selfIps.add(li.inet4.getHostAddress());
-        }
-
-        // 1. 按网卡绑定发送子网广播（热点 SoftAP + VPN 开启时直穿热点网段，不被 TUN 吞掉）
-        int perSocketTimeout = ifaces.isEmpty()
-                ? effectiveTimeout
-                : Math.max(350, effectiveTimeout / Math.max(1, Math.min(3, ifaces.size() + 1)));
-
-        for (LocalLanInterface li : ifaces) {
-            if (li.inet4 == null) continue;
-            try (DatagramSocket ds = new DatagramSocket(new InetSocketAddress(li.inet4, 0))) {
-                ds.setBroadcast(true);
-                ds.setSoTimeout(220);
-                if (li.broadcast != null) {
-                    ds.send(new DatagramPacket(packetBytes, packetBytes.length, li.broadcast, EXO_UDP_DISCOVERY_PORT));
-                }
-                try {
-                    ds.send(new DatagramPacket(packetBytes, packetBytes.length,
-                            InetAddress.getByName("255.255.255.255"), EXO_UDP_DISCOVERY_PORT));
-                } catch (Throwable ignored) {}
-                collectUdp8956Replies(ds, nonce, selfIps, perSocketTimeout, deduped);
-            } catch (Throwable ignored) {}
-        }
-
-        // 2. 兜底通用套接字发往 255.255.255.255（兼顾模拟器与未枚举出的热点桥接）
-        if (deduped.isEmpty()) {
-            try (DatagramSocket ds = new DatagramSocket()) {
-                ds.setBroadcast(true);
-                bindDatagramSocketToPhysicalLan(ctx, ds);
-                ds.setSoTimeout(250);
-                for (InetAddress bcast : collectBroadcastAddresses()) {
-                    try {
-                        ds.send(new DatagramPacket(packetBytes, packetBytes.length, bcast, EXO_UDP_DISCOVERY_PORT));
-                    } catch (Throwable ignored) {}
-                }
-                collectUdp8956Replies(ds, nonce, selfIps, Math.min(effectiveTimeout, 800), deduped);
-            } catch (Throwable ignored) {}
-        }
-
-        List<DiscoveredEngineHost> result = new ArrayList<>(deduped.values());
-        lastDiscoveredEngineHosts = Collections.unmodifiableList(result);
-        if (!result.isEmpty() && !result.get(0).primaryLanUrl().isEmpty()) {
-            lastDiscoveredHubUrl = normalizeExoBaseUrl(result.get(0).primaryLanUrl());
-        }
-        return result;
+        return ExoPairingDiscoveryClient.discoverEnginesViaUdp8956(ctx, timeoutMs);
     }
 
-    private static void collectUdp8956Replies(
-            DatagramSocket ds,
-            String nonce,
-            Set<String> selfIps,
-            int budgetMs,
-            Map<String, DiscoveredEngineHost> out
-    ) {
-        long deadline = System.currentTimeMillis() + budgetMs;
-        byte[] buf = new byte[4096];
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                ds.receive(pkt);
-                String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
-                if (!senderIp.isEmpty() && selfIps.contains(senderIp)) continue;
-                String body = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
-                DiscoveredEngineHost host = parseExoDiscoverAck(body, senderIp, nonce);
-                if (host != null) {
-                    String key = !host.hostId.isEmpty() ? host.hostId : (!host.primaryLanUrl().isEmpty() ? host.primaryLanUrl() : senderIp);
-                    out.put(key, host);
-                }
-            } catch (java.net.SocketTimeoutException ignored) {
-                // 继续等到 budgetMs 结束
-            } catch (Throwable ignored) {
-                break;
-            }
-        }
-    }
-
-    /**
-     * 将 UDP 发现到的电脑与本地已保存主机档案匹配：
-     * 命中（按 hostId 或 keyId）即把当前热点/Wi-Fi 网段的新 lanUrls 置顶合并并持久化，保留原 Token 与 E2EE 密钥零丢失。
-     */
     public static ExoHostProfileStore.HostProfile matchAndMergeDiscoveredHost(
             Context ctx, DiscoveredEngineHost discovered) {
-        if (ctx == null || discovered == null) return null;
-        List<ExoHostProfileStore.HostProfile> savedList = ExoHostProfileStore.listHosts(ctx);
-        ExoHostProfileStore.HostProfile matched = null;
-        for (ExoHostProfileStore.HostProfile saved : savedList) {
-            if (!discovered.hostId.isEmpty() && discovered.hostId.equals(saved.hostId)) {
-                matched = saved;
-                break;
-            }
-            if (!discovered.keyId.isEmpty() && !saved.keyId.isEmpty()
-                    && discovered.keyId.equalsIgnoreCase(saved.keyId)) {
-                matched = saved;
-                break;
-            }
-        }
-        if (matched == null && savedList.size() == 1) {
-            ExoHostProfileStore.HostProfile only = savedList.get(0);
-            if ("legacy-default".equals(only.hostId)
-                    || (!discovered.hostName.isEmpty() && discovered.hostName.equalsIgnoreCase(only.hostName))) {
-                matched = only;
-            }
-        }
-        if (matched == null) return null;
-
-        ExoHostProfileStore.HostProfile patch = new ExoHostProfileStore.HostProfile(
-                matched.hostId,
-                !discovered.hostName.isEmpty() ? discovered.hostName : matched.hostName,
-                !discovered.usbUrl.isEmpty() ? discovered.usbUrl : matched.usbUrl,
-                discovered.lanUrls,
-                discovered.remoteUrls,
-                "",
-                "",
-                "",
-                matched.selectedAgentHostId,
-                matched.selectedAgentHostName,
-                matched.lastActiveChannel,
-                matched.lastOnlineAtMs
-        );
-        return ExoHostProfileStore.upsertHost(ctx, patch, true);
+        return ExoPairingDiscoveryClient.matchAndMergeDiscoveredHost(ctx, discovered);
     }
 
-    /**
-     * 热点/Wi-Fi 零延迟发现 + 已配对主机自动直连闭环：
-     * 1. 发 UDP 8956 发现当前局域网/热点里的桌面引擎；
-     * 2. 若匹配本地已保存电脑主机，自动更新其热点网段 IP 并调用 fetchEngineStatus 验活直连；
-     * 3. 同步返回所有发现到的电脑清单供连接页直接点选配对。
-     */
     public static AutoReconnectResult discoverAndAutoReconnectEngines(Context ctx) {
-        if (ctx == null || ConfigManager.isCleanShieldStealthActive(ctx)) {
-            return new AutoReconnectResult(false, null, null, Collections.emptyList());
-        }
-        List<DiscoveredEngineHost> discovered = discoverEnginesViaUdp8956(ctx, 1200);
-        for (DiscoveredEngineHost d : discovered) {
-            ExoHostProfileStore.HostProfile updated = matchAndMergeDiscoveredHost(ctx, d);
-            if (updated != null) {
-                EngineStatusResult st = fetchEngineStatus(ctx, updated);
-                if (st.ok) {
-                    return new AutoReconnectResult(true, updated, st, discovered);
-                }
-            }
-        }
-        return new AutoReconnectResult(false, null, null, discovered);
+        return ExoPairingDiscoveryClient.discoverAndAutoReconnectEngines(ctx);
     }
 }

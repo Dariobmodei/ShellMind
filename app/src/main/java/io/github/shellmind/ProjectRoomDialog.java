@@ -1,0 +1,762 @@
+package io.github.shellmind;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.function.Consumer;
+import static io.github.shellmind.ProjectRoomClient.*;
+
+/** Full-screen, foreground-only project conversation. All selections are local to this dialog. */
+final class ProjectRoomDialog {
+    private final Activity app;
+    private final boolean projectOnly;
+    private final String initialProjectDir;
+    private final LinkedHashSet<String> expanded = new LinkedHashSet<>();
+    private final LinkedHashSet<String> expandedBodies=new LinkedHashSet<>();
+    private final ThemeManager theme;
+    private final ProjectRoomClient client;
+    private final ExoHostProfileStore.HostProfile roomHost;
+    // The owning Activity receives the system picker result and owns this state.
+    private final RemoteConversationState activityChats;
+    private boolean viewingConversation;
+    private final Dialog dialog;
+    private final LinearLayout root, timeline;
+    private final ScrollView scroll;
+    private final Button title, refresh, older, send, address, invite;
+    private final TextView status, quote;
+    private final EditText editor;
+    private final LinkedHashSet<String> destinations = new LinkedHashSet<>();
+    private Feed feed = new Feed();
+    private Project project;
+    private String replyTo = "";
+    private Draft uncertain;
+    private boolean loading, sending;
+    private String review="";
+    private final java.util.Map<String,Composer> drafts=new java.util.HashMap<>();
+    private final java.util.Map<String,String> invitations=new java.util.HashMap<>();
+    private static final class Composer {
+        final String body,reply;
+        final LinkedHashSet<String> selected;
+        final Draft pending;
+        Composer(String body,String reply,LinkedHashSet<String> selected,Draft pending) {
+            this.body=body;this.reply=reply;this.selected=new LinkedHashSet<>(selected);this.pending=pending;
+        }
+    }
+    private int epoch;
+
+    ProjectRoomDialog(Activity activity, ExoHostProfileStore.HostProfile host, boolean projectOnly,
+            RemoteConversationState activityChats) {
+        this(activity, host, projectOnly, "", activityChats);
+    }
+
+    ProjectRoomDialog(Activity activity, ExoHostProfileStore.HostProfile host, boolean projectOnly,
+            String initialProjectDir, RemoteConversationState activityChats) {
+        this.activityChats = activityChats;
+        this.projectOnly = projectOnly;
+        this.initialProjectDir = initialProjectDir != null ? initialProjectDir.trim() : "";
+        app = activity;
+        theme = ThemeManager.load(activity);
+        client = new ProjectRoomClient(app, host);
+        roomHost = host;
+        dialog = new Dialog(activity, theme.isDark ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        root = column();
+        root.setBackgroundColor(color(theme.bg));
+        root.setOnApplyWindowInsetsListener((v, i) -> {
+            v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(),
+                    i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
+            return i;
+        });
+        LinearLayout head = row();
+        head.setBackgroundColor(color(theme.surface));
+        head.setPadding(dp(10), dp(8), dp(10), dp(8));
+        Button close = button("返回", false);
+        close.setOnClickListener(v -> dialog.dismiss());
+        head.addView(close);
+        title = button("选择群聊", true);
+        LinearLayout.LayoutParams titleLp = weighted();
+        titleLp.setMargins(dp(8), 0, dp(8), 0);
+        title.setOnClickListener(v -> chooseProject(false));
+        head.addView(title, titleLp);
+        refresh = button("刷新", false);
+        refresh.setOnClickListener(v -> {
+            if (project == null) chooseProject(true);
+            else load(false, true);
+        });
+        head.addView(refresh);
+        root.addView(head);
+        View headDiv = new View(app);
+        headDiv.setBackgroundColor(color(theme.border));
+        root.addView(headDiv, new LinearLayout.LayoutParams(-1, 1));
+        LinearLayout tools = row();
+        tools.setBackgroundColor(color(theme.bg));
+        tools.setPadding(dp(12), dp(6), dp(12), dp(6));
+        status = label("正在核对已配对的电脑…", false, 12f);
+        tools.addView(status, weighted());
+        invite = chipButton("邀请会话", false);
+        invite.setOnClickListener(v -> inviteDialog());
+        tools.addView(invite);
+        root.addView(tools);
+        scroll = new ScrollView(app);
+        scroll.setBackgroundColor(color(theme.bg));
+        LinearLayout container = column();
+        container.setPadding(dp(6), dp(4), dp(6), dp(12));
+        scroll.addView(container);
+        older = chipButton("加载更早消息", false);
+        older.setOnClickListener(v -> load(true, true));
+        LinearLayout.LayoutParams olderLp = new LinearLayout.LayoutParams(-2, -2);
+        olderLp.gravity = Gravity.CENTER_HORIZONTAL;
+        olderLp.setMargins(0, dp(4), 0, dp(6));
+        container.addView(older, olderLp);
+        timeline = column();
+        container.addView(timeline);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        View footDiv = new View(app);
+        footDiv.setBackgroundColor(color(theme.border));
+        root.addView(footDiv, new LinearLayout.LayoutParams(-1, 1));
+        quote = label("", false, 12f);
+        quote.setBackgroundColor(color(theme.accentSoftHex()));
+        quote.setTextColor(color(theme.accentTextHex()));
+        quote.setPadding(dp(14), dp(7), dp(14), dp(7));
+        quote.setMaxLines(2);
+        quote.setOnClickListener(v -> { replyTo = ""; sync(); });
+        root.addView(quote);
+        LinearLayout recipientRow = row();
+        recipientRow.setBackgroundColor(color(theme.surface));
+        recipientRow.setPadding(dp(10), dp(6), dp(10), dp(2));
+        address = chipButton("选择收件人", true);
+        address.setOnClickListener(v -> pickTargets());
+        LinearLayout.LayoutParams addrLp = weighted();
+        addrLp.setMarginEnd(dp(8));
+        recipientRow.addView(address, addrLp);
+        Button latest = chipButton("回到最新", false);
+        latest.setOnClickListener(v -> scroll.post(() -> scroll.scrollTo(0, timeline.getHeight() + dp(128))));
+        recipientRow.addView(latest);
+        root.addView(recipientRow);
+        LinearLayout composer = row();
+        composer.setBackgroundColor(color(theme.surface));
+        composer.setPadding(dp(10), dp(4), dp(10), dp(10));
+        editor = input("提醒群内所有会话");
+        editor.setMaxLines(4);
+        LinearLayout.LayoutParams edLp = weighted();
+        edLp.setMarginEnd(dp(8));
+        composer.addView(editor, edLp);
+        send = button("发送", true);
+        send.setOnClickListener(v -> confirmMessage());
+        composer.addView(send);
+        root.addView(composer);
+    }
+
+    void show() {
+        dialog.setContentView(root, new ViewGroup.LayoutParams(-1, -1));
+        dialog.setOnDismissListener(d -> {
+            epoch++;
+            root.removeCallbacks(poll);
+            editor.setText("");
+            uncertain = null;
+            drafts.clear();
+            invitations.clear();
+            feed = new Feed();
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setLayout(-1, -1);
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        root.requestApplyInsets();
+        sync();
+        chooseProject(true);
+    }
+
+    private int dp(int n) { return Math.round(n * app.getResources().getDisplayMetrics().density); }
+    private int color(String hex) { return ThemeManager.parseColorSafe(hex, Color.GRAY); }
+    private LinearLayout.LayoutParams weighted() { return new LinearLayout.LayoutParams(0, -2, 1f); }
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(app);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(app);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setBaselineAligned(false);
+        l.setPadding(dp(8), dp(3), dp(8), dp(3));
+        return l;
+    }
+    private GradientDrawable bg(String hex) {
+        return cardBg(hex, null, 14);
+    }
+    private GradientDrawable cardBg(String fillHex, String strokeHex, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(dp(radiusDp));
+        d.setColor(color(fillHex));
+        if (strokeHex != null && !strokeHex.isEmpty()) {
+            d.setStroke(Math.max(1, dp(1) / 2), color(strokeHex));
+        }
+        return d;
+    }
+    private TextView label(String value, boolean strong, float size) {
+        TextView t = new TextView(app);
+        t.setText(value);
+        t.setTextColor(color(strong ? theme.textPrimary : theme.textSecondary));
+        t.setTextSize(size);
+        t.setPadding(dp(5), dp(4), dp(5), dp(4));
+        if (strong) t.setTypeface(null, Typeface.BOLD);
+        return t;
+    }
+    private Button button(String value, boolean primary) {
+        Button b = new Button(app);
+        b.setText(value);
+        b.setTextSize(13f);
+        b.setAllCaps(false);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setMinWidth(dp(54));
+        b.setMinimumWidth(dp(54));
+        b.setMinHeight(dp(38));
+        b.setMinimumHeight(dp(38));
+        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setTextColor(color(primary ? theme.primaryBtnFg : theme.textPrimary));
+        b.setBackground(cardBg(primary ? theme.primaryBtnBg : theme.surface,
+                primary ? null : theme.border, 12));
+        return b;
+    }
+    private Button chipButton(String value, boolean accentSoft) {
+        Button b = new Button(app);
+        b.setText(value);
+        b.setTextSize(12.2f);
+        b.setAllCaps(false);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setMinWidth(dp(48));
+        b.setMinimumWidth(dp(48));
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setPadding(dp(11), dp(5), dp(11), dp(5));
+        b.setTextColor(color(accentSoft ? theme.accentTextHex() : theme.textPrimary));
+        b.setBackground(cardBg(accentSoft ? theme.accentSoftHex() : theme.surface,
+                accentSoft ? null : theme.border, 99));
+        return b;
+    }
+    private EditText input(String hint) {
+        EditText t = new EditText(app);
+        t.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        t.setHint(hint);
+        t.setTextColor(color(theme.textPrimary));
+        t.setHintTextColor(color(theme.textSecondary));
+        t.setTextSize(14f);
+        t.setMinHeight(dp(42));
+        t.setPadding(dp(14), dp(9), dp(14), dp(9));
+        t.setBackground(cardBg(theme.inputBg, theme.border, 18));
+        t.setSaveEnabled(false);
+        t.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        t.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        return t;
+    }
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            if (!dialog.isShowing()) return;
+            if (!loading && !sending && project != null && root.hasWindowFocus()) load(false, false);
+            else schedule();
+        }
+    };
+    private void schedule() {
+        root.removeCallbacks(poll);
+        if (dialog.isShowing() && project != null && !viewingConversation) root.postDelayed(poll, 8000);
+    }
+    private <T> void async(Callable<T> work, Consumer<T> success, boolean write) {
+        final int version = epoch;
+        if (write) sending = true; else loading = true;
+        sync();
+        new Thread(() -> {
+            T output = null;
+            String failure = "";
+            boolean stale=false;
+            try { output = work.call(); }
+            catch (Exception e) {
+                stale=e instanceof RosterChanged;
+                failure = e instanceof IllegalStateException && e.getMessage() != null ? e.getMessage() : "暂时无法连接这台电脑。";
+            }
+            final T value = output;
+            final String problem = failure;
+            final boolean changed=stale;
+            app.runOnUiThread(() -> {
+                if (version != epoch || !dialog.isShowing() || app.isFinishing() || app.isDestroyed()) return;
+                if (write) sending = false; else loading = false;
+                if (problem.isEmpty()) success.accept(value);
+                else {
+                    if(changed)review=problem;
+                    status.setText(problem + (write && !changed ? " 请先刷新核对，未重发。" : ""));
+                    if (write) Toast.makeText(app, status.getText(), Toast.LENGTH_LONG).show();
+                }
+                sync();
+                schedule();
+            });
+        }, "sm-project-room").start();
+    }
+
+    private void sync() {
+        title.setEnabled(!sending && !loading);
+        refresh.setEnabled(!sending && !loading);
+        invite.setEnabled(project != null && !sending && !loading && review.isEmpty());
+        invite.setText(feed.pending.isEmpty()?"邀请会话":"邀请 · "+feed.pending.size()+" 待确认");
+        older.setVisibility(feed.cursor.isEmpty() ? View.GONE : View.VISIBLE);
+        older.setEnabled(!loading && !sending);
+        editor.setEnabled(project != null && !sending);
+        send.setEnabled(project != null && !sending && !loading && !feed.people.isEmpty() && review.isEmpty());
+        address.setEnabled(project != null && !sending && !loading && review.isEmpty());
+        send.setText(sending?"发送中":!review.isEmpty()?"请刷新":destinations.isEmpty()?"发到全群":"定向发");
+        address.setText(destinations.isEmpty() ? "@ 全群 " + feed.people.size() + " 人 · 选择收件人" : "@ 已选 " + destinations.size() + " 个会话 · 修改");
+        editor.setHint(destinations.isEmpty() ? "消息将提醒群内所有会话" : "插入所选会话，会使用额度");
+        Message source = feed.messages.get(replyTo);
+        quote.setVisibility(source == null ? View.GONE : View.VISIBLE);
+        if (source != null) quote.setText("取消引用  ×   " + source.from + "　" + source.text);
+    }
+
+    private void chooseProject(boolean initial) {
+        if (loading || sending) return;
+        async(client::loadProjects, projects -> {
+            if (projects.isEmpty()) { status.setText("电脑当前没有可打开的群聊。"); return; }
+            if (initial && !initialProjectDir.isEmpty()) {
+                for (Project p : projects) {
+                    if (initialProjectDir.equals(p.dir)) {
+                        open(p);
+                        return;
+                    }
+                }
+            }
+            if (initial && projectOnly) {
+                Project current = null;
+                for (Project p : projects) if (!"@all".equals(p.dir) && (p.active || current == null)) current = p;
+                if (current == null) { status.setText("电脑没有可打开的项目群，请点上方切换总群。"); return; }
+                open(current);
+                return;
+            }
+            if (initial) {
+                Project all = projects.get(0);
+                for (Project p : projects) if ("@all".equals(p.dir)) all = p;
+                open(all);
+                return;
+            }
+            String[] labels = new String[projects.size()];
+            for (int i = 0; i < labels.length; i++) {
+                Project p = projects.get(i);
+                labels[i] = p.title + (p.active ? " · 当前项目" : "");
+            }
+            new AlertDialog.Builder(app).setTitle("选择总群或项目")
+                    .setItems(labels, (d, i) -> {
+                        Project next = projects.get(i);
+                        if (project != null && project.dir.equals(next.dir)) return;
+                        open(next);
+                    }).setNegativeButton("取消", null).show();
+        }, false);
+    }
+    private void open(Project next) {
+        if(project!=null)drafts.put(project.dir,new Composer(editor.getText().toString(),replyTo,destinations,uncertain));
+        Composer prior=drafts.remove(next.dir);
+        epoch++;
+        project = next;
+        review="";
+        expanded.clear();
+        expandedBodies.clear();
+        title.setText(next.title + "  ▾");
+        title.setContentDescription("切换群聊，当前为" + next.title);
+        feed = new Feed();
+        destinations.clear();
+        if(prior!=null)destinations.addAll(prior.selected);
+        replyTo=prior==null?"":prior.reply;
+        uncertain=prior==null?null:prior.pending;
+        editor.setText(prior==null?"":prior.body);
+        editor.setSelection(editor.length());
+        timeline.removeAllViews();
+        status.setText("正在加载群消息…");
+        load(false, true);
+    }
+    private void load(boolean olderPage, boolean manual) {
+        if (project == null || loading || sending) return;
+        final Project chosen = project;
+        final String cursor = olderPage ? feed.cursor : "";
+        if (manual) status.setText(olderPage ? "正在加载更早消息…" : "正在刷新群聊…");
+        async(() -> client.history(chosen, cursor), page -> {
+            boolean initial = feed.messages.isEmpty();
+            boolean atBottom = scroll.getScrollY() + scroll.getHeight() >= timeline.getHeight() + older.getHeight() - dp(48);
+            int previous = timeline.getHeight();
+            int y = scroll.getScrollY();
+            String delta=olderPage?"":feed.rosterDelta(page);
+            if(!olderPage && manual)review="";
+            else if(!delta.isEmpty())review=delta+"。请刷新并重新确认名单。";
+            boolean changed = feed.merge(page, olderPage);
+            int active = 0;
+            for (Person p : feed.people.values()) if (p.active) active++;
+            String normal=feed.people.size()+" 个会话 · "+active+" 个活跃  ·  "
+                    +java.time.LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))+" 已更新";
+            status.setText(!review.isEmpty()?review:!delta.isEmpty()?delta+"。请重新核对收件人。":normal);
+            if (initial || changed || manual) {
+                timeline.removeAllViews();
+                if (feed.messages.isEmpty()) {
+                    timeline.addView(label("当前群里还没有消息。可以发起群讨论，或邀请已有会话加入。", false, 14f));
+                } else for (Message message : feed.messages.values()) drawMessage(message);
+                scroll.post(() -> {
+                    if (!dialog.isShowing() || project != chosen) return;
+                    if (olderPage) scroll.scrollTo(0, y + Math.max(0, timeline.getHeight() - previous));
+                    else if (initial || atBottom) scroll.scrollTo(0, timeline.getHeight() + dp(128));
+                });
+            }
+        }, false);
+    }
+    private String time(String iso) {
+        try { return Instant.parse(iso).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm")); }
+        catch (Exception e) { return ""; }
+    }
+    // The renderer replaces everything inside its target. Keep the header, receipts
+    // and each previous reply as siblings of that target.
+    private void appendBody(LinearLayout card,String content,float size) {
+        LinearLayout body=column();
+        card.addView(body);
+        MarkdownRenderer.renderInto(app,body,content,theme,size,theme.textPrimary);
+    }
+    private void openOriginal(String id) {
+        Project chosen=project;
+        if(chosen==null || sending || loading)return;
+        status.setText("正在核对本群原件…");
+        async(()->client.original(chosen,id),entry->{
+            if(project!=chosen)return;
+            ScrollView scrollback=new ScrollView(app);
+            LinearLayout content=column();
+            content.setPadding(dp(16),dp(6),dp(16),dp(10));
+            content.addView(label(chosen.title+" · "+time(entry.at),false,13));
+            if(!entry.recordLabel().isEmpty())content.addView(label(entry.recordLabel(),true,14));
+            if(!entry.ticketId.isEmpty())content.addView(label(entry.ticketId,false,13));
+            TextView full=label(entry.text.isEmpty()?"本群目前只有消息标题。":entry.text,false,16);
+            full.setTextIsSelectable(true);
+            full.setLineSpacing(dp(3),1f);
+            content.addView(full);
+            for(Recipient target:entry.targets) {
+                content.addView(label(feed.person(target.id,target.name)+" · "+target.status,true,14));
+                if(!target.reply.isEmpty()) {
+                    TextView response=label(target.reply,false,15);
+                    response.setTextIsSelectable(true);
+                    content.addView(response);
+                }
+            }
+            scrollback.addView(content);
+            status.setText("已核对本群消息 · "+time(entry.at));
+            new AlertDialog.Builder(app).setTitle(entry.title.isEmpty()?"群消息详情":entry.title)
+                    .setView(scrollback).setNegativeButton("返回群聊",null).show();
+        },false);
+    }
+    private void bindMember(TextView text, Message message, String id, String label) {
+        if (!RoomConversationLink.validMember(id) || !feed.people.containsKey(id)) return;
+        text.setText(text.getText() + "　›");
+        text.setContentDescription("查看 " + label + " 的原会话");
+        text.setPaintFlags(text.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        text.setMinHeight(dp(42));
+        text.setGravity(Gravity.CENTER_VERTICAL);
+        text.setOnClickListener(v -> openMember(message, id));
+    }
+    private boolean currentMember(Project from, String id) {
+        return !viewingConversation && !activityChats.disposed() && dialog.isShowing()
+                && !app.isFinishing() && !app.isDestroyed() && from == project
+                && feed.people.containsKey(id) && roomHost != null
+                && roomHost.samePair(ExoHostProfileStore.getActiveHost(app));
+    }
+    private void openMember(Message message, String id) {
+        Project from = project;
+        if (from == null || loading || sending) { tell("正在同步，请稍后点选会话。"); return; }
+        if (!currentMember(from, id)) { tell("请先刷新核对当前群和电脑。"); return; }
+        CharSequence summary = status.getText();
+        status.setText("正在核对这位成员的原会话…");
+        async(() -> client.conversation(from, id, message.id), link -> {
+            status.setText(summary);
+            if (!root.hasWindowFocus() || !currentMember(from, id)) return;
+            RemoteCodexChat.Target t = link.target;
+            Runnable open = () -> {
+                if (!currentMember(from, id)) { tell("原群或电脑已变化，请重新选择。"); return; }
+                int savedY = scroll.getScrollY();
+                viewingConversation = true;
+                root.removeCallbacks(poll);
+                new RemoteConversationPane(app, roomHost, activityChats, destination -> {
+                    viewingConversation = false;
+                    if (!dialog.isShowing() || project != from || app.isFinishing() || app.isDestroyed()) return;
+                    // Keep the very same dialog, feed, quote, address selection and draft.
+                    scroll.post(() -> {
+                        if (dialog.isShowing() && project == from && !viewingConversation)
+                            scroll.scrollTo(0, savedY);
+                    });
+                    if (activityChats.disposed() || !roomHost.samePair(ExoHostProfileStore.getActiveHost(app))) {
+                        status.setText("电脑已变化，请回到对应电脑重新打开群聊。");
+                        return;
+                    }
+                    boolean global = "@all".equals(from.dir);
+                    if (!destination.isEmpty() && global != "all".equals(destination)) chooseProject(false);
+                    else schedule();
+                }).open(t.hostId, t);
+            };
+            if (link.differentWorkspace || link.projectOnly) {
+                String note = (link.differentWorkspace ? "\n原会话的工作区和当前群不同。" : "")
+                        + (link.projectOnly ? "\n仅确认本项目有该成员的往来，尚未确认当前在线。" : "");
+                new AlertDialog.Builder(app).setTitle("查看原会话")
+                        .setMessage(t.hostName() + " · " + t.title + "\n" + t.workspace + note
+                                + "\n\n打开只读取记录。发给这里的消息不会发布到群里。")
+                        .setNegativeButton("留在群里", null)
+                        .setPositiveButton("打开会话", (d,w) -> open.run()).show();
+            } else open.run();
+        }, false);
+    }
+
+    private void drawMessage(Message m) {
+        String sender = m.self ? "我" : feed.person(m.fromId, m.from);
+        LinearLayout card = column();
+        card.setBackground(cardBg(m.self ? theme.userCard : theme.surface, theme.border, 15));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(dp(m.self ? 40 : 8), dp(6), dp(m.self ? 8 : 40), dp(6));
+        timeline.addView(card, lp);
+        LinearLayout head = row();
+        head.setPadding(0, 0, 0, 0);
+        TextView name = label(sender, true, 14f);
+        if (m.self) {
+            name.setGravity(Gravity.END);
+            head.addView(label(time(m.at), false, 11f));
+        }
+        if (!m.self) bindMember(name, m, m.fromId, sender);
+        head.addView(name, weighted());
+        if (!m.self) head.addView(label(time(m.at), false, 11f));
+        card.addView(head);
+        String mode=m.mode();
+        card.addView(label(mode + (m.ticketId.isEmpty() ? "" : " · " + m.ticketId), false, 12f));
+        if (!m.replyTo.isEmpty()) {
+            Message source = feed.messages.get(m.replyTo);
+            TextView quoted = label(source == null ? "引用较早消息 · " + m.replyTo
+                    : "回复 " + source.from + "　" + preview(source.text), false, 12f);
+            quoted.setMaxLines(3);
+            quoted.setOnClickListener(v->openOriginal(m.replyTo));
+            quoted.setBackground(bg(theme.inputBg));
+            card.addView(quoted);
+        }
+        if (!m.title.isEmpty() && !m.title.equals(m.text.trim())) card.addView(label(m.title, true, 14f));
+        if(!m.recordLabel().isEmpty())card.addView(label(m.recordLabel(),true,13));
+        if(!m.text.trim().isEmpty()) {
+            if(m.needsDetail()) {
+                String shortBody=preview(m.text);
+                TextView original=label(expandedBodies.contains(m.id)?m.text:shortBody,false,14.5f);
+                original.setTextIsSelectable(true);
+                card.addView(original);
+                if(!shortBody.equals(m.text)) {
+                    Button expand=button(expandedBodies.contains(m.id)?"收起正文":"展开全文",false);
+                    expand.setOnClickListener(v->{
+                        if(!expandedBodies.remove(m.id))expandedBodies.add(m.id);
+                        boolean full=expandedBodies.contains(m.id);
+                        original.setText(full?m.text:shortBody);
+                        expand.setText(full?"收起正文":"展开全文");
+                    });
+                    card.addView(expand);
+                }
+            } else appendBody(card,m.text,14.5f);
+        }
+        if(!m.recordLabel().isEmpty()) {
+            String nameOfAction="summary".equals(m.origin)?"查看历史摘要":"excerpt".equals(m.origin)?"查看原文节选":
+                    "查看原件";
+            Button more=button(nameOfAction,false);
+            more.setOnClickListener(v->openOriginal(m.id));
+            card.addView(more);
+        }
+        LinearLayout recipients = column();
+        if (!m.targets.isEmpty()) {
+            int read = m.readCount();
+            int failed = 0;
+            for (Recipient r : m.targets) if (r.status.contains("失败") || r.status.contains("未投递")) failed++;
+            String counts = "已读 " + read + "/" + m.targets.size() + "  ·  未确认 " + (m.targets.size() - read)
+                    + (failed == 0 ? "" : "  ·  失败 " + failed);
+            Button details = chipButton("", read > 0);
+            Runnable setExpanded = () -> {
+                boolean open = expanded.contains(m.id);
+                details.setText(counts + (open ? "  ▴ 收起" : "  ▾ 名单"));
+                recipients.setVisibility(open ? View.VISIBLE : View.GONE);
+            };
+            details.setOnClickListener(v -> {
+                if (!expanded.remove(m.id)) expanded.add(m.id);
+                setExpanded.run();
+            });
+            setExpanded.run();
+            LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(-2, -2);
+            detLp.topMargin = dp(6);
+            card.addView(details, detLp);
+            card.addView(recipients);
+        }
+        for (Recipient r : m.targets) {
+            LinearLayout receipt = column();
+            receipt.setBackground(cardBg(r.readConfirmed ? theme.accentSoftHex() : theme.inputBg, theme.border, 10));
+            receipt.setPadding(dp(8), dp(5), dp(8), dp(5));
+            String identity = feed.person(r.id, r.name);
+            TextView recipient = label(identity + (r.readConfirmed ? " · 已读" : " · 未确认已读") + " · " + r.status, true, 13f);
+            bindMember(recipient, m, r.id, identity);
+            receipt.addView(recipient);
+            if (!r.at.isEmpty() || !r.deliveryId.isEmpty()) {
+                receipt.addView(label(time(r.at) + (r.deliveryId.isEmpty() ? "" : "  " + r.deliveryId), false, 11f));
+            }
+            if (!r.reply.isEmpty()) {
+                card.addView(label(identity + " 的回复", true, 13f));
+                appendBody(card,r.reply,14f);
+            }
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
+            rl.topMargin = dp(5);
+            recipients.addView(receipt, rl);
+        }
+        TextView reply = label("引用回复", false, 13f);
+        reply.setGravity(Gravity.END);
+        reply.setMinHeight(dp(32));
+        reply.setOnClickListener(v -> { replyTo = m.id; sync(); editor.requestFocus(); });
+        card.addView(reply);
+    }
+
+
+    private void tell(String message) { Toast.makeText(app, message, Toast.LENGTH_LONG).show(); }
+
+    private void pickTargets() {
+        if (project == null || sending) return;
+        ArrayList<Person> choices = new ArrayList<>();
+        for (Person participant : feed.people.values()) if (participant.canSend) choices.add(participant);
+        if (choices.isEmpty()) {
+            tell("目前没有可以定向选择的会话，可先邀请会话加入。");
+            return;
+        }
+        String[] labels = new String[choices.size()];
+        boolean[] selected = new boolean[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            Person person = choices.get(i);
+            labels[i] = person.label + (person.active ? " · 活跃" : " · 闲置");
+            selected[i] = destinations.contains(person.id);
+        }
+        new AlertDialog.Builder(app).setTitle("定向发给哪些会话？")
+                .setMultiChoiceItems(labels, selected, (d, i, checked) -> selected[i] = checked)
+                .setPositiveButton("确定", (d, w) -> {
+                    destinations.clear();
+                    for (int i = 0; i < selected.length; i++) if (selected[i]) destinations.add(choices.get(i).id);
+                    sync();
+                }).setNeutralButton("发到全群", (d, w) -> { destinations.clear(); sync(); })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void confirmMessage() {
+        if(project==null || sending || loading || !review.isEmpty())return;
+        final Draft candidate;
+        try {
+            Draft fresh = new Draft(project, editor.getText().toString(), replyTo, new ArrayList<>(destinations), feed);
+            candidate = uncertain != null && uncertain.dir.equals(fresh.dir) && uncertain.text.equals(fresh.text)
+                    && uncertain.broadcast == fresh.broadcast && uncertain.targets.equals(fresh.targets) && uncertain.replyTo.equals(fresh.replyTo) ? uncertain : fresh;
+        } catch (IllegalStateException e) { tell(e.getMessage()); return; }
+        StringBuilder names = new StringBuilder();
+        for (String id : candidate.targets) names.append("\n• ").append(feed.person(id, ""));
+        String detail = (candidate.broadcast ? "群发将逐一提醒本群全部 " : "这条消息将发给选中的 ")
+                + candidate.targets.size() + " 个会话，尝试插入原对话，可能使用相应额度。对方可以不回复。" + names;
+        if (candidate == uncertain) detail += "\n上次回包未确认。这次只会复用原请求号，请先核对群记录。";
+        new AlertDialog.Builder(app).setTitle("发到「" + project.title + "」？")
+                .setMessage(detail + "\n\n" + candidate.text)
+                .setPositiveButton("确认发送", (d, w) -> publish(candidate)).setNegativeButton("取消", null).show();
+    }
+
+    private void publish(Draft draft) {
+        if(sending || loading || !review.isEmpty() || !project.dir.equals(draft.dir))return;
+        try { draft.checkRecipients(feed); } catch (IllegalStateException e) { tell(e.getMessage()); return; }
+        uncertain = draft;
+        root.removeCallbacks(poll);
+        status.setText("正在发送…");
+        async(() -> { client.send(draft); return true; }, accepted -> {
+            uncertain = null;
+            editor.setText("");
+            destinations.clear();
+            replyTo = "";
+            tell("已提交，点消息下方的已读人数可查每个会话的回执。");
+            load(false, true);
+        }, true);
+    }
+
+    private void inviteDialog() {
+        if (project == null || sending) return;
+        if(feed.candidates.isEmpty() && feed.pending.isEmpty()) {tell("暂时没有其他可邀请会话，请刷新群聊。");return;}
+        final Project room = project;
+        LinearLayout box = column();
+        box.setPadding(dp(14), dp(8), dp(14), dp(8));
+        EditText query = input("搜名称、项目或对话短号");
+        query.setSingleLine(true);
+        box.addView(query);
+        ScrollView pane = new ScrollView(app);
+        LinearLayout list = column();
+        pane.addView(list);
+        box.addView(pane, new LinearLayout.LayoutParams(-1, dp(300)));
+        AlertDialog select = new AlertDialog.Builder(app).setTitle("邀请会话 · 含闲置会话")
+                .setView(box).setNegativeButton("取消", null).create();
+        Runnable redraw = () -> {
+            String needle = query.getText().toString().trim().toLowerCase(Locale.ROOT);
+            list.removeAllViews();
+            for(Person person:feed.pending.values()) {
+                if(!person.label.toLowerCase(Locale.ROOT).contains(needle))continue;
+                TextView pending=label(person.label+" · 邀请待确认，查看原件  ›",true,14);
+                pending.setOnClickListener(v->{select.dismiss();openOriginal(person.invitationId);});
+                list.addView(pending);
+            }
+            for (Person person : feed.candidates.values()) {
+                String value = person.label + (person.projectName.isEmpty() ? "" : "\n" + person.projectName)
+                        + (person.active ? " · 活跃" : " · 闲置");
+                if (!value.toLowerCase(Locale.ROOT).contains(needle)) continue;
+                TextView line = label(value, true, 14f);
+                line.setPadding(dp(10), dp(12), dp(10), dp(12));
+                line.setOnClickListener(v -> {
+                    select.dismiss();
+                    new AlertDialog.Builder(app).setTitle("邀请到「" + room.title + "」？")
+                            .setMessage(person.label + "\n\n对方原会话将被触发并获得本群上下文，可能使用相应额度。")
+                            .setPositiveButton("确认邀请", (d, w) -> {
+                                if (sending || room != project || !feed.candidates.containsKey(person.id)) {
+                                    tell("可邀请名单已变化，请刷新核对。");
+                                    return;
+                                }
+                                String inviteKey=room.dir+"\n"+person.id;
+                                final String requestId=invitations.computeIfAbsent(inviteKey,k->UUID.randomUUID().toString());
+                                root.removeCallbacks(poll);
+                                status.setText("正在提交邀请…");
+                                async(() -> client.invite(room, person.id, requestId, feed), message -> {
+                                    invitations.remove(inviteKey);
+                                    tell(message.isEmpty() ? "邀请已提交，请在群里核对对方回执。" : message);
+                                    load(false, true);
+                                }, true);
+                            }).setNegativeButton("取消", null).show();
+                });
+                list.addView(line);
+            }
+            if (list.getChildCount() == 0) list.addView(label("没有匹配的会话。", false, 13f));
+        };
+        query.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) { redraw.run(); }
+        });
+        redraw.run();
+        select.show();
+    }
+}

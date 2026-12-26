@@ -1,0 +1,1110 @@
+package io.github.shellmind;
+
+import android.content.Context;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+
+/** An explicitly scoped WAN conversation. Lookup routes are stored apart from conversation text. */
+final class RemoteCodexChat {
+    static final String LIST = "/api/exoskeleton/mobile/sessions?hostId=codex";
+    static final String CHAT = "/api/exoskeleton/mobile/chat";
+    static final String SESSION_MEDIA = "/api/exoskeleton/mobile/session-media";
+    private static final Pattern RAW_UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Pattern RAW_HEX_ID_PATTERN = Pattern.compile("^[0-9a-fA-F]{24,}$");
+    private static final Pattern LEGACY_ATTACH_LINE = Pattern.compile(
+            "^\\s*\\d+\\.\\s*\"([^\"]+)\"\\s*[（(](\\d+)\\s*字节[）)](?:\\s*→\\s*(.+))?\\s*$");
+    private static final Pattern ABSOLUTE_DISK_PATH_LINE = Pattern.compile(
+            "^\\s*(?:[A-Za-z]:[\\\\/]|\\\\\\\\|/(?:Users|home|var|tmp|mnt|opt)/).+$");
+    private static final Pattern RELAY_HEADER_LINE = Pattern.compile(
+            "^【(?:外骨骼来信|本会话发出)(?:\\s*·\\s*[^】]+)?】\\s*\\r?\\n");
+    private static final DateTimeFormatter FMT_HM = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
+    private static final DateTimeFormatter FMT_MD = DateTimeFormatter.ofPattern("MM-dd", Locale.ROOT);
+    private static final DateTimeFormatter FMT_YMD = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT);
+
+    static final class Target {
+        final String session, workspace, title, hostId;
+        final String runState, updatedAt, projectName, summary;
+        final long updatedAtMs;
+        final boolean fallbackTitle;
+
+        Target(String session, String workspace, String title) {
+            this("codex", session, workspace, title, "", "", "", "");
+        }
+        Target(String hostId, String session, String workspace, String title) {
+            this(hostId, session, workspace, title, "", "", "", "");
+        }
+        Target(String hostId, String session, String workspace, String title,
+               String runState, String updatedAt, String projectName, String summary) {
+            this.hostId = cleanText(hostId);
+            this.session = cleanText(session);
+            this.workspace = cleanText(workspace);
+            this.runState = cleanText(runState);
+            this.updatedAt = cleanText(updatedAt);
+            this.projectName = cleanText(projectName);
+            this.summary = cleanText(summary);
+            this.updatedAtMs = parseEpochMs(this.updatedAt);
+
+            String cleanTitle = cleanText(title);
+            if (isBlankOrRawId(cleanTitle, this.session)) {
+                String fromSummary = compactSummaryTitle(this.summary);
+                if (!fromSummary.isEmpty()) {
+                    this.title = fromSummary;
+                    this.fallbackTitle = false;
+                } else {
+                    String suffix = shortCodeSuffix(this.session);
+                    this.title = hostName() + " 对话" + (suffix.isEmpty() ? "" : " " + suffix);
+                    this.fallbackTitle = true;
+                }
+            } else {
+                this.title = cleanTitle;
+                this.fallbackTitle = false;
+            }
+        }
+        String hostName() {
+            return "codex".equals(hostId) ? "Codex" : "antigravity".equals(hostId) ? "反重力" : "dsh".equals(hostId) ? "DSH" : hostId;
+        }
+        boolean isRunning() {
+            return isRunningState(runState);
+        }
+        boolean isWaiting() {
+            return isWaitingState(runState);
+        }
+        String stateLabel() {
+            return formatStateLabel(runState);
+        }
+        String scopeName() {
+            return resolveScopeName(projectName, workspace);
+        }
+        String relativeTime() {
+            return formatRelativeTime(updatedAt);
+        }
+        String relativeTime(long nowMs) {
+            return formatRelativeTime(updatedAt, nowMs);
+        }
+        String subtitle() {
+            return subtitle(System.currentTimeMillis());
+        }
+        String subtitle(long nowMs) {
+            return buildHumanSubtitle(runState, projectName, workspace, updatedAt, nowMs);
+        }
+        String label() {
+            return subtitle();
+        }
+        boolean matchesQuery(String rawQuery) {
+            String q = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+            if (q.isEmpty()) return true;
+            return (title + " " + projectName + " " + scopeName() + " " + workspace + " "
+                    + summary + " " + session + " " + stateLabel() + " " + hostName())
+                    .toLowerCase(Locale.ROOT).contains(q);
+        }
+        boolean ready() {
+            return supported(hostId) && !session.trim().isEmpty()
+                    && !session.startsWith("ws:") && !session.startsWith("strm_");
+        }
+        String key() { return hostId + "\n" + workspace + "\n" + session; }
+        String index(ExoHostProfileStore.HostProfile host) {
+            String route = host.hostId + "\n" + host.keyId + "\n"
+                    + ("codex".equals(hostId) ? "" : hostId + "\n") + workspace + "\n" + session;
+            return UUID.nameUUIDFromBytes(route.getBytes(StandardCharsets.UTF_8)).toString();
+        }
+    }
+
+    static String cleanText(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    static boolean isBlankOrRawId(String title, String sessionId) {
+        String t = cleanText(title);
+        if (t.isEmpty()) return true;
+        String sid = cleanText(sessionId);
+        if (!sid.isEmpty() && t.equalsIgnoreCase(sid)) return true;
+        return RAW_UUID_PATTERN.matcher(t).matches() || RAW_HEX_ID_PATTERN.matcher(t).matches();
+    }
+
+    static String compactSummaryTitle(String summary) {
+        String s = cleanText(summary).replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ");
+        if (s.isEmpty() || RAW_UUID_PATTERN.matcher(s).matches() || RAW_HEX_ID_PATTERN.matcher(s).matches()) {
+            return "";
+        }
+        return s.length() > 48 ? s.substring(0, 48) + "…" : s;
+    }
+
+    static String shortCodeSuffix(String sessionId) {
+        String sid = cleanText(sessionId);
+        if (sid.isEmpty()) return "";
+        String alnum = sid.replaceAll("[^A-Za-z0-9]", "");
+        if (alnum.isEmpty()) return "";
+        String tail = alnum.length() <= 4 ? alnum : alnum.substring(alnum.length() - 4);
+        return "#" + tail.toLowerCase(Locale.ROOT);
+    }
+
+    static boolean isRunningState(String rawState) {
+        String s = cleanText(rawState).toUpperCase(Locale.ROOT);
+        return s.contains("RUNNING") || s.contains("ACTIVE") || s.contains("BUSY") || s.contains("IN_PROGRESS");
+    }
+
+    static boolean isWaitingState(String rawState) {
+        String s = cleanText(rawState).toUpperCase(Locale.ROOT);
+        return s.contains("WAITING") || s.contains("PENDING");
+    }
+
+    static String formatStateLabel(String rawState) {
+        if (isRunningState(rawState)) return "运行中";
+        if (isWaitingState(rawState)) return "待确认";
+        String s = cleanText(rawState).toUpperCase(Locale.ROOT);
+        if (s.contains("ERROR") || s.contains("FAIL")) return "异常";
+        return "空闲";
+    }
+
+    static String resolveScopeName(String projectName, String workspace) {
+        String explicit = cleanText(projectName);
+        if (!explicit.isEmpty()) return explicit;
+        String ws = cleanText(workspace).replace('\\', '/');
+        while (ws.endsWith("/") && ws.length() > 1) {
+            ws = ws.substring(0, ws.length() - 1);
+        }
+        if (ws.isEmpty()) return "独立对话";
+        int idx = ws.lastIndexOf('/');
+        String leaf = idx >= 0 ? ws.substring(idx + 1) : ws;
+        return leaf.isEmpty() ? ws : leaf;
+    }
+
+    static long parseEpochMs(String rawTs) {
+        String s = cleanText(rawTs);
+        if (s.isEmpty()) return 0L;
+        if (s.matches("^\\d{10,16}$")) {
+            try {
+                long v = Long.parseLong(s);
+                return s.length() <= 10 ? v * 1000L : v;
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        try {
+            return Instant.parse(s).toEpochMilli();
+        } catch (Throwable ignored) {}
+        try {
+            return OffsetDateTime.parse(s).toInstant().toEpochMilli();
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    static String formatRelativeTime(String rawTs) {
+        return formatRelativeTime(rawTs, System.currentTimeMillis());
+    }
+
+    static String formatRelativeTime(String rawTs, long nowMs) {
+        long epochMs = parseEpochMs(rawTs);
+        if (epochMs <= 0L) return "";
+        long diffMs = nowMs - epochMs;
+        if (diffMs < 60_000L && diffMs > -300_000L) {
+            return "刚刚";
+        }
+        if (diffMs >= 60_000L && diffMs < 3_600_000L) {
+            return (diffMs / 60_000L) + " 分钟前";
+        }
+        ZoneId zone = ZoneId.systemDefault();
+        ZonedDateTime thenDt = Instant.ofEpochMilli(epochMs).atZone(zone);
+        ZonedDateTime nowDt = Instant.ofEpochMilli(nowMs).atZone(zone);
+        LocalDate thenDate = thenDt.toLocalDate();
+        LocalDate today = nowDt.toLocalDate();
+        if (thenDate.equals(today)) {
+            return "今天 " + FMT_HM.format(thenDt);
+        }
+        if (thenDate.equals(today.minusDays(1))) {
+            return "昨天";
+        }
+        long days = ChronoUnit.DAYS.between(thenDate, today);
+        if (days > 1 && days < 7) {
+            return days + " 天前";
+        }
+        if (thenDate.getYear() == today.getYear()) {
+            return FMT_MD.format(thenDt);
+        }
+        return FMT_YMD.format(thenDt);
+    }
+
+    static String buildHumanSubtitle(String runState, String projectName, String workspace, String updatedAt, long nowMs) {
+        String state = formatStateLabel(runState);
+        String scope = resolveScopeName(projectName, workspace);
+        String time = formatRelativeTime(updatedAt, nowMs);
+        StringBuilder sb = new StringBuilder();
+        if (!state.isEmpty()) sb.append(state);
+        if (!scope.isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(scope);
+        }
+        if (!time.isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(time);
+        }
+        return sb.toString();
+    }
+
+    static int stateSortPriority(String runState) {
+        if (isRunningState(runState)) return 0;
+        if (isWaitingState(runState)) return 1;
+        return 2;
+    }
+
+    static List<Target> sortTargets(List<Target> input) {
+        List<Target> out = input == null ? new ArrayList<>() : new ArrayList<>(input);
+        out.sort((a, b) -> {
+            if (a == b) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            int pa = stateSortPriority(a.runState);
+            int pb = stateSortPriority(b.runState);
+            if (pa != pb) return Integer.compare(pa, pb);
+            if (a.updatedAtMs != b.updatedAtMs) {
+                return Long.compare(b.updatedAtMs, a.updatedAtMs);
+            }
+            return 0;
+        });
+        return out;
+    }
+
+    private static String optTimeString(JSONObject o) {
+        if (o == null) return "";
+        for (String key : new String[]{"updatedAt", "lastModifiedAt", "modifiedAt", "lastActiveAt"}) {
+            if (!o.has(key) || o.isNull(key)) continue;
+            Object raw = o.opt(key);
+            if (raw instanceof Number) {
+                long v = ((Number) raw).longValue();
+                if (v > 0L) return String.valueOf(v);
+            } else if (raw instanceof String) {
+                String s = ((String) raw).trim();
+                if (!s.isEmpty()) return s;
+            }
+        }
+        return "";
+    }
+
+    static boolean supported(String hostId) {
+        return "codex".equals(hostId) || "antigravity".equals(hostId) || "dsh".equals(hostId);
+    }
+
+    static List<Target> targets(JSONObject payload) {
+        List<Target> result = targets(payload,"codex");
+        result.removeIf(t -> !t.ready());
+        return result;
+    }
+    static List<Target> targets(JSONObject payload, String hostId) {
+        if (!supported(hostId) || !hostId.equals(payload.optString("hostId",hostId))) {
+            throw new IllegalStateException("软件列表不一致，请刷新。");
+        }
+        List<Target> items = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        JSONArray sessions = payload.optJSONArray("sessions");
+        if (sessions == null) return items;
+        for (int i = 0; i < sessions.length(); i++) {
+            JSONObject o = sessions.optJSONObject(i);
+            if (o == null || "host_state".equals(o.optString("source")) || !hostId.equals(o.optString("hostId"))) continue;
+            String rawSid = cleanText(o.optString("sessionId", ""));
+            String rawId = cleanText(o.optString("id", ""));
+            if (!rawSid.isEmpty() && !rawId.isEmpty() && !rawSid.equals(rawId)) continue;
+            String id = !rawSid.isEmpty() ? rawSid : rawId;
+            String dir = cleanText(o.optString("workspaceDir", o.optString("workspace", "")));
+            if (id.isEmpty() || id.startsWith("ws:") || id.startsWith("strm_") || id.length() > 120 || dir.length() > 400
+                    || !seen.add(dir + "\n" + id)) continue;
+            String title = cleanText(o.optString("title", o.optString("name", "")));
+            String runState = cleanText(o.optString("runState", o.optString("status", "")));
+            String updatedAt = optTimeString(o);
+            String projectName = cleanText(o.optString("projectName", o.optString("project", "")));
+            String summary = cleanText(o.optString("summary", o.optString("preview", "")));
+            items.add(new Target(hostId, id, dir, title, runState, updatedAt, projectName, summary));
+        }
+        return sortTargets(items);
+    }
+
+    static final class Receipt {
+        final String requestId, deliveryId, state, reply;
+        final boolean completed, terminal, readConfirmed;
+        final String wake;
+        Receipt(String requestId, String deliveryId, String state, String reply, boolean completed, boolean terminal) {
+            this(requestId,deliveryId,state,reply,completed,terminal,false,"");
+        }
+        Receipt(String requestId, String deliveryId, String state, String reply, boolean completed, boolean terminal,
+                boolean readConfirmed,String wake) {
+            this.wake=wake;
+            this.readConfirmed=readConfirmed;
+            this.requestId = requestId;
+            this.deliveryId = deliveryId;
+            this.state = state;
+            this.reply = reply;
+            this.completed = completed;
+            this.terminal = terminal;
+        }
+        static Receipt pending(String requestId, String deliveryId) {
+            return new Receipt(requestId, deliveryId, "pending", "", false, false);
+        }
+        boolean waitingForId() {return deliveryId.isEmpty();}
+        boolean unconfirmed() {
+            return !terminal && (waitingForId() || "unknown".equals(state) || "unavailable".equals(state));
+        }
+        boolean accepted() {
+            return !waitingForId() && !unconfirmed() && !"failed".equals(state) && !"rejected".equals(state);
+        }
+        String title() {
+            if (completed) return "原对话已回复";
+            switch(state) {
+                case "queued": return "已排队，待签收";
+                case "accepted": return "宿主已受理，待签收";
+                case "delivered": return readConfirmed ? "原会话已签收" : "已交给宿主，待签收";
+                case "acknowledged": return readConfirmed ? "原会话已签收，等候回复" : "签收待核实";
+                case "in_progress": return "原会话正在处理";
+                case "done": return "已办结，未另附回复";
+                case "unknown": return "尚未核实这次投递";
+            }
+            if ("failed".equals(state) || "rejected".equals(state)) return "电脑未能完成这次请求";
+            if ("unavailable".equals(state)) return "暂时无法核对原对话";
+            if (!reply.isEmpty()) return "原对话正在回复";
+            return deliveryId.isEmpty() ? "等待电脑确认投递" : "已投递，等待原对话回复";
+        }
+    }
+
+    static JSONObject body(Target target, Receipt previous, String text) throws Exception {
+        return body(target,previous,text,"");
+    }
+    static JSONObject body(Target target, Receipt previous, String text, String scope) throws Exception {
+        if (!target.ready() || previous.requestId.isEmpty()) throw new IllegalStateException("对话信息不完整，请刷新。");
+        if (text == null && !"codex".equals(target.hostId) && scope.isEmpty())
+            throw new IllegalStateException("这台电脑只支持回看原会话记录。");
+        JSONObject body = new JSONObject().put("targetHostId", target.hostId).put("sessionId", target.session)
+                .put("workspaceDir", target.workspace).put("requestId", previous.requestId);
+        if (text == null) {
+            body.put("action", "receipt");
+            if (!previous.deliveryId.isEmpty()) body.put("deliveryId", previous.deliveryId);
+        } else {
+            if (text.trim().isEmpty() || text.length() > 1600) throw new IllegalArgumentException("请输入 1 到 1600 个字符。");
+            body.put("mode", "existing").put("idempotencyKey", previous.requestId)
+                    .put("autoActivateIdle", true).put("text", text.trim()).put("timeoutMs", 13000);
+        }
+        return scoped(target,body,scope);
+    }
+
+    static JSONObject scoped(Target t, JSONObject request, String scope) throws Exception {
+        if(request.has("receiptScope"))throw new IllegalStateException("不能重复指定查收标记。");
+        if(scope.isEmpty())return request;
+        if(!t.ready() || "codex".equals(t.hostId) || !scope.matches("[0-9a-f]{64}")
+                || (!request.has("targetHostId") && !request.has("hostId"))
+                || (request.has("targetHostId") && !t.hostId.equals(request.opt("targetHostId")))
+                || (request.has("hostId") && !t.hostId.equals(request.opt("hostId")))
+                || !t.workspace.equals(request.opt("workspaceDir")) || !t.session.equals(request.opt("sessionId")))
+            throw new IllegalStateException("查收标记与目标不一致，已停止发送。");
+        return request.put("receiptScope",scope);
+    }
+    static boolean workspaceMatches(String expected, JSONObject data) {
+        if (data == null) return false;
+        Object raw = data.opt("workspaceDir");
+        if (expected == null || expected.isEmpty()) {
+            return raw == null || JSONObject.NULL.equals(raw) || "".equals(raw);
+        }
+        return expected.equals(raw);
+    }
+
+    private static Receipt readRelay(Target target,Receipt previous,JSONObject data) {
+        String status=data.optString("deliveryStatus",""), state=data.optString("state","");
+        String delivery=data.optString("deliveryId","");
+        if(!target.ready() || !Boolean.TRUE.equals(data.opt("ok")) || !Boolean.TRUE.equals(data.opt("receiptSupported"))
+                || !target.hostId.equals(data.opt("hostId")) || !target.session.equals(data.opt("sessionId"))
+                || !target.session.equals(data.opt("conversationId")) || !workspaceMatches(target.workspace,data)
+                || previous.requestId.isEmpty() || !previous.requestId.equals(data.opt("requestId"))
+                || !(data.opt("deliveryId") instanceof String) || delivery.trim().isEmpty() || !delivery.equals(delivery.trim())
+                || !previous.deliveryId.isEmpty() && !previous.deliveryId.equals(delivery)
+                || !(data.opt("deliveryStatus") instanceof String) || status.trim().isEmpty()
+                || status.startsWith("created_") || status.equals("queued_timeline")
+                || !state.matches("queued|accepted|delivered|acknowledged|in_progress|done|replied|failed|unknown"))
+            throw new IllegalStateException("电脑没有确认同一目标和投递号，已保留原记录。");
+        boolean signed=Boolean.TRUE.equals(data.opt("readConfirmed"));
+        boolean reply="replied".equals(state) && Boolean.TRUE.equals(data.opt("completed"))
+                && !data.optBoolean("partial",false) && data.opt("reply") instanceof String
+                && !data.optString("reply").trim().isEmpty() && !status.startsWith("failed");
+        if("replied".equals(state) && !reply)state="unknown";
+        JSONObject w=data.optJSONObject("wake");
+        String wake=w==null ? "" : w.optString("state","");
+        if(!wake.matches("accepted|failed|queued|not_requested|unavailable|pending|rejected"))wake="";
+        return new Receipt(previous.requestId,delivery,state,reply ? data.optString("reply") : "",reply,
+                reply || "failed".equals(state) || "done".equals(state),signed,wake);
+    }
+
+    static Receipt read(Target target, Receipt previous, JSONObject data) {
+        if(!"codex".equals(target.hostId))return readRelay(target,previous,data);
+        String sid = data.optString("sessionId", data.optString("conversationId", ""));
+        String delivery = data.optString("deliveryId", "").trim();
+        if (!data.optBoolean("ok", false) || !"codex".equals(data.optString("hostId"))
+                || !target.session.equals(sid) || !target.session.equals(data.optString("conversationId", sid))
+                || !target.workspace.equals(data.optString("workspaceDir", target.workspace))
+                || !previous.requestId.equals(data.optString("requestId", previous.requestId))
+                || delivery.isEmpty() || (!previous.deliveryId.isEmpty() && !previous.deliveryId.equals(delivery))
+                || data.optString("deliveryStatus", "").startsWith("created_")) {
+            throw new IllegalStateException("电脑回执与所选对话不一致，已停止显示和发送。");
+        }
+        String state = data.optString("state", "");
+        String reply = data.optString("reply", "");
+        if(reply.trim().isEmpty())reply="";
+        boolean partial = data.optBoolean("partial", false);
+        boolean failed = "failed".equals(state) || "rejected".equals(state);
+        boolean complete = !failed && !partial && !reply.isEmpty() && ("replied".equals(state)
+                || data.optBoolean("completed", false));
+        return new Receipt(previous.requestId, delivery, state, complete || partial ? reply : "", complete, complete || failed);
+    }
+
+    static final class Attachment {
+        final String name;
+        final String kind;
+        final String mimeType;
+        final long sizeBytes;
+        final String mediaToken;
+        final String sha256;
+        final String localPath;
+
+        Attachment(String name, String kind, String mimeType, long sizeBytes,
+                   String mediaToken, String sha256, String localPath) {
+            this.name = cleanText(name);
+            this.mimeType = inferMimeType(mimeType, kind, this.name);
+            this.kind = inferKind(kind, this.mimeType, this.name);
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.mediaToken = cleanText(mediaToken);
+            this.sha256 = cleanText(sha256);
+            this.localPath = cleanText(localPath);
+        }
+
+        boolean isImage() {
+            return "image".equals(kind) || mimeType.startsWith("image/");
+        }
+
+        String badgeLabel() {
+            return badgeFor(kind, mimeType, name);
+        }
+
+        Attachment withLocalPath(String path) {
+            String p = cleanText(path);
+            if (p.isEmpty() || p.equals(localPath)) return this;
+            return new Attachment(name, kind, mimeType, sizeBytes, mediaToken, sha256, p);
+        }
+
+        Attachment mergeWith(Attachment fallback) {
+            if (fallback == null) return this;
+            String mergedName = !name.isEmpty() ? name : fallback.name;
+            String mergedMime = !mimeType.isEmpty() ? mimeType : fallback.mimeType;
+            String mergedKind = !kind.isEmpty() ? kind : fallback.kind;
+            long mergedSize = sizeBytes > 0 ? sizeBytes : fallback.sizeBytes;
+            String mergedToken = !mediaToken.isEmpty() ? mediaToken : fallback.mediaToken;
+            String mergedSha = !sha256.isEmpty() ? sha256 : fallback.sha256;
+            String mergedLocal = !localPath.isEmpty() ? localPath : fallback.localPath;
+            return new Attachment(mergedName, mergedKind, mergedMime, mergedSize, mergedToken, mergedSha, mergedLocal);
+        }
+
+        static String inferKind(String rawKind, String mimeType, String name) {
+            String k = cleanText(rawKind).toLowerCase(Locale.ROOT);
+            if ("image".equals(k) || "img".equals(k) || "photo".equals(k)) return "image";
+            if ("pdf".equals(k)) return "pdf";
+            if ("text".equals(k) || "markdown".equals(k) || "code".equals(k)) return "text";
+            String m = cleanText(mimeType).toLowerCase(Locale.ROOT);
+            if (m.startsWith("image/")) return "image";
+            if ("application/pdf".equals(m)) return "pdf";
+            if (m.startsWith("text/") || "application/json".equals(m)) return "text";
+            String n = cleanText(name).toLowerCase(Locale.ROOT);
+            if (n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg")
+                    || n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".bmp")) {
+                return "image";
+            }
+            if (n.endsWith(".pdf")) return "pdf";
+            if (n.matches(".*\\.(txt|md|csv|json|log|js|ts|py|yml|yaml|css|html|xml|java|kt)$")) {
+                return "text";
+            }
+            return "file";
+        }
+
+        static String inferMimeType(String rawMime, String kind, String name) {
+            String m = cleanText(rawMime).toLowerCase(Locale.ROOT);
+            if (!m.isEmpty()) return m;
+            String n = cleanText(name).toLowerCase(Locale.ROOT);
+            if (n.endsWith(".png")) return "image/png";
+            if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+            if (n.endsWith(".webp")) return "image/webp";
+            if (n.endsWith(".pdf")) return "application/pdf";
+            if (n.endsWith(".md")) return "text/markdown";
+            if (n.endsWith(".csv")) return "text/csv";
+            if (n.endsWith(".json")) return "application/json";
+            if (n.endsWith(".txt") || n.endsWith(".log")) return "text/plain";
+            String k = cleanText(kind).toLowerCase(Locale.ROOT);
+            if ("image".equals(k)) return "image/jpeg";
+            if ("pdf".equals(k)) return "application/pdf";
+            if ("text".equals(k)) return "text/plain";
+            return "application/octet-stream";
+        }
+
+        static String badgeFor(String kind, String mimeType, String name) {
+            if ("image".equals(kind)) return "IMG";
+            if ("pdf".equals(kind)) return "PDF";
+            String n = cleanText(name).toLowerCase(Locale.ROOT);
+            if (n.endsWith(".md")) return "MD";
+            if (n.endsWith(".csv")) return "CSV";
+            if (n.endsWith(".json")) return "JSON";
+            if ("text".equals(kind) || (mimeType != null && mimeType.startsWith("text/"))) return "TXT";
+            return "FILE";
+        }
+
+        static Attachment fromJson(JSONObject obj) {
+            if (obj == null) return null;
+            String name = cleanText(obj.optString("name", obj.optString("fileName", "")));
+            String kind = cleanText(obj.optString("kind", obj.optString("type", "")));
+            String mime = cleanText(obj.optString("mimeType", obj.optString("mime", obj.optString("contentType", ""))));
+            long size = obj.optLong("sizeBytes", obj.optLong("size", obj.optLong("bytes", 0L)));
+            String token = cleanText(obj.optString("mediaToken", obj.optString("token", "")));
+            String sha = cleanText(obj.optString("sha256", ""));
+            String local = cleanText(obj.optString("localPath", ""));
+            if (name.isEmpty() && token.isEmpty() && local.isEmpty()) return null;
+            if (name.isEmpty()) {
+                name = "image".equals(inferKind(kind, mime, "")) ? "图片" : "附件";
+            }
+            return new Attachment(name, kind, mime, size, token, sha, local);
+        }
+    }
+
+    static final class MediaPayload {
+        final String name;
+        final String mimeType;
+        final String sha256;
+        final long sizeBytes;
+        final byte[] bytes;
+
+        MediaPayload(String name, String mimeType, String sha256, long sizeBytes, byte[] bytes) {
+            this.name = cleanText(name);
+            this.mimeType = Attachment.inferMimeType(mimeType, "image", this.name);
+            this.sha256 = cleanText(sha256);
+            this.sizeBytes = sizeBytes > 0 ? sizeBytes : (bytes != null ? bytes.length : 0L);
+            this.bytes = bytes != null ? bytes : new byte[0];
+        }
+    }
+
+    static final class ParsedBody {
+        final String text;
+        final List<Attachment> attachments;
+        final boolean strippedLegacyBlock;
+
+        ParsedBody(String text, List<Attachment> attachments, boolean strippedLegacyBlock) {
+            this.text = text == null ? "" : text;
+            this.attachments = attachments == null
+                    ? java.util.Collections.emptyList()
+                    : java.util.Collections.unmodifiableList(new ArrayList<>(attachments));
+            this.strippedLegacyBlock = strippedLegacyBlock;
+        }
+    }
+
+    /**
+     * 自动抽离旧版会话历史中附加的「【机主提供的附件...】」与本机绝对路径文本块，
+     * 绝不把满屏 `C:\Users\...\.exoskeleton\tape\...` 原始路径糊在用户气泡里。
+     */
+    static ParsedBody stripLegacyAttachmentBlock(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return new ParsedBody("", java.util.Collections.emptyList(), false);
+        }
+        String normalized = rawText.replace("\r\n", "\n");
+        int markerIdx = normalized.indexOf("【机主提供的附件");
+        if (markerIdx < 0) {
+            // 兜底：若历史文本里残留直接落盘的 .exoskeleton/tape/mobile-attachments 路径行，剔除路径行
+            if (normalized.contains(".exoskeleton\\tape\\mobile-attachments")
+                    || normalized.contains(".exoskeleton/tape/mobile-attachments")) {
+                String[] lines = normalized.split("\n", -1);
+                StringBuilder kept = new StringBuilder();
+                List<Attachment> extracted = new ArrayList<>();
+                for (String line : lines) {
+                    String trim = line.trim();
+                    if (trim.contains(".exoskeleton\\tape\\mobile-attachments")
+                            || trim.contains(".exoskeleton/tape/mobile-attachments")) {
+                        String leaf = leafNameFromPath(trim);
+                        if (!leaf.isEmpty()) {
+                            extracted.add(new Attachment(leaf, "", "", 0L, "", "", ""));
+                        }
+                        continue;
+                    }
+                    if (kept.length() > 0) kept.append('\n');
+                    kept.append(line);
+                }
+                return new ParsedBody(kept.toString().trim(), extracted, true);
+            }
+            return new ParsedBody(rawText, java.util.Collections.emptyList(), false);
+        }
+
+        String before = normalized.substring(0, markerIdx).trim();
+        String block = normalized.substring(markerIdx);
+        String[] blockLines = block.split("\n", -1);
+        List<Attachment> extracted = new ArrayList<>();
+        for (int i = 1; i < blockLines.length; i++) {
+            String line = blockLines[i].trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("请从本机目录 ") && line.contains("sent.json")) {
+                continue;
+            }
+            java.util.regex.Matcher m = LEGACY_ATTACH_LINE.matcher(line);
+            if (m.matches()) {
+                String fileName = cleanText(m.group(1));
+                long size = 0L;
+                try {
+                    size = Long.parseLong(m.group(2));
+                } catch (NumberFormatException ignored) {}
+                if (!fileName.isEmpty()) {
+                    extracted.add(new Attachment(fileName, "", "", size, "", "", ""));
+                }
+                continue;
+            }
+            if (ABSOLUTE_DISK_PATH_LINE.matcher(line).matches()
+                    || line.contains(".exoskeleton\\tape\\")
+                    || line.contains(".exoskeleton/tape/")) {
+                continue;
+            }
+        }
+        return new ParsedBody(before, extracted, true);
+    }
+
+    static String stripRelayHeaderPrefix(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return RELAY_HEADER_LINE.matcher(text).replaceFirst("").trim();
+    }
+
+    private static String leafNameFromPath(String pathLine) {
+        String s = cleanText(pathLine).replace('\\', '/');
+        int idx = s.lastIndexOf('/');
+        String leaf = idx >= 0 ? s.substring(idx + 1) : s;
+        return leaf.replaceAll("[\"'<>]", "").trim();
+    }
+
+    static List<Attachment> mergeAttachmentLists(List<Attachment> primary, List<Attachment> secondary) {
+        if ((primary == null || primary.isEmpty()) && (secondary == null || secondary.isEmpty())) {
+            return java.util.Collections.emptyList();
+        }
+        if (primary == null || primary.isEmpty()) {
+            return java.util.Collections.unmodifiableList(new ArrayList<>(secondary));
+        }
+        if (secondary == null || secondary.isEmpty()) {
+            return java.util.Collections.unmodifiableList(new ArrayList<>(primary));
+        }
+        List<Attachment> out = new ArrayList<>(primary.size());
+        boolean[] used = new boolean[secondary.size()];
+        for (int i = 0; i < primary.size(); i++) {
+            Attachment base = primary.get(i);
+            Attachment matched = null;
+            int matchedIdx = -1;
+            for (int j = 0; j < secondary.size(); j++) {
+                if (used[j]) continue;
+                Attachment cand = secondary.get(j);
+                boolean sameSha = !base.sha256.isEmpty() && base.sha256.equals(cand.sha256);
+                boolean sameName = !base.name.isEmpty() && base.name.equalsIgnoreCase(cand.name);
+                if (sameSha || sameName) {
+                    matched = cand;
+                    matchedIdx = j;
+                    break;
+                }
+            }
+            if (matched == null && i < secondary.size() && !used[i]
+                    && base.kind.equals(secondary.get(i).kind)) {
+                matched = secondary.get(i);
+                matchedIdx = i;
+            }
+            if (matched != null) {
+                used[matchedIdx] = true;
+                out.add(base.mergeWith(matched));
+            } else {
+                out.add(base);
+            }
+        }
+        return java.util.Collections.unmodifiableList(out);
+    }
+
+    static final class Message {
+        final String id, role, phase, text, hostName, requestId, deliveryId;
+        final List<Attachment> attachments;
+        Message(String id, String role, String phase, String text, String hostName) {
+            this(id,role,phase,text,hostName,"","",java.util.Collections.emptyList());
+        }
+        Message(String id,String role,String phase,String text,String hostName,String requestId,String deliveryId) {
+            this(id,role,phase,text,hostName,requestId,deliveryId,java.util.Collections.emptyList());
+        }
+        Message(String id,String role,String phase,String text,String hostName,String requestId,String deliveryId,
+                List<Attachment> attachments) {
+            this.requestId=requestId;
+            this.deliveryId=deliveryId;
+            this.hostName = hostName;
+            this.id = id;
+            this.role = role;
+            this.phase = phase;
+            this.text = text;
+            this.attachments = attachments == null || attachments.isEmpty()
+                    ? java.util.Collections.emptyList()
+                    : java.util.Collections.unmodifiableList(new ArrayList<>(attachments));
+        }
+        Message withAttachments(List<Attachment> extra) {
+            if (extra == null || extra.isEmpty()) return this;
+            List<Attachment> merged = this.attachments.isEmpty()
+                    ? java.util.Collections.unmodifiableList(new ArrayList<>(extra))
+                    : mergeAttachmentLists(this.attachments, extra);
+            return new Message(id, role, phase, text, hostName, requestId, deliveryId, merged);
+        }
+        Message retainVerified(Message previous) {
+            // A quiet refresh intentionally omits receipt metadata. Keep it only for
+            // exactly the same user row on this target, never by matching text alone.
+            if(previous==null || previous.deliveryId.isEmpty() || !deliveryId.isEmpty() || !requestId.isEmpty()
+                    || !"user".equals(role) || !role.equals(previous.role)
+                    || id.isEmpty() || !id.equals(previous.id) || !phase.equals(previous.phase)
+                    || !text.equals(previous.text) || !hostName.equals(previous.hostName))return this;
+            if (!attachments.isEmpty() && previous.attachments.isEmpty()) {
+                return new Message(previous.id, previous.role, previous.phase, previous.text,
+                        previous.hostName, previous.requestId, previous.deliveryId, attachments);
+            }
+            return previous;
+        }
+        String label() {
+            if ("user".equals(role)) return "你";
+            return hostName + ("commentary".equals(phase) ? " · 工作进展" : " · 回复");
+        }
+    }
+
+    static final class Page {
+        final List<Message> messages = new ArrayList<>();
+        final String nextCursor, notice;
+        final boolean receiptSupported;
+        Page(Target target, JSONObject response) {
+            if (!response.optBoolean("ok", false) || !target.hostId.equals(response.optString("hostId"))
+                    || !target.session.equals(response.optString("sessionId"))
+                    || !target.workspace.equals(response.optString("workspaceDir", ""))) {
+                throw new IllegalStateException("返回的历史不属于所选对话，已停止显示。");
+            }
+            receiptSupported="codex".equals(target.hostId) || Boolean.TRUE.equals(response.opt("receiptSupported"));
+            notice = response.optString("notice", "").isEmpty() && "relay".equals(response.optString("scope"))
+                    ? "本页只显示与这条会话有关的外骨骼交流。" : response.optString("notice", "");
+            JSONArray entries = response.optJSONArray("messages");
+            if (entries == null) throw new IllegalStateException("电脑没有提供可识别的对话记录。");
+            nextCursor = response.isNull("nextCursor") ? "" : response.optString("nextCursor", "");
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject item = entries.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "");
+                String role = item.optString("role", "");
+                String phase = item.optString("phase", "");
+                String rawText = item.optString("text", "");
+                List<Attachment> structured = parseAttachmentsArray(item.optJSONArray("attachments"));
+                boolean user = "user".equals(role) && "user".equals(phase);
+                boolean assistant = "assistant".equals(role) && ("commentary".equals(phase) || "final_answer".equals(phase));
+                if (id.isEmpty() || (!user && !assistant)) continue;
+
+                String visibleText = rawText;
+                List<Attachment> mergedAttachments = structured;
+                if (user) {
+                    ParsedBody parsed = stripLegacyAttachmentBlock(rawText);
+                    if (parsed.strippedLegacyBlock) {
+                        visibleText = parsed.text;
+                        if (mergedAttachments.isEmpty()) {
+                            mergedAttachments = parsed.attachments;
+                        } else if (!parsed.attachments.isEmpty()) {
+                            mergedAttachments = mergeAttachmentLists(mergedAttachments, parsed.attachments);
+                        }
+                    }
+                    if (!mergedAttachments.isEmpty() && "[发送了图片/附件]".equals(visibleText.trim())) {
+                        visibleText = "";
+                    }
+                }
+                if (!visibleText.trim().isEmpty() || !mergedAttachments.isEmpty()) {
+                    messages.add(new Message(id, role, phase, visibleText, target.hostName(),
+                            item.optString("requestId", ""), item.optString("deliveryId", ""),
+                            mergedAttachments));
+                }
+            }
+        }
+
+        private static List<Attachment> parseAttachmentsArray(JSONArray arr) {
+            if (arr == null || arr.length() == 0) return java.util.Collections.emptyList();
+            List<Attachment> out = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                Attachment att = Attachment.fromJson(arr.optJSONObject(i));
+                if (att != null) out.add(att);
+            }
+            return out.isEmpty() ? java.util.Collections.emptyList() : java.util.Collections.unmodifiableList(out);
+        }
+    }
+
+    static JSONObject sessionMediaBody(Target target, String mediaToken) throws Exception {
+        String token = cleanText(mediaToken);
+        if (target == null || !target.ready() || token.isEmpty()) {
+            throw new IllegalStateException("媒体令牌或会话目标无效。");
+        }
+        return new JSONObject().put("mediaToken", token);
+    }
+
+    static MediaPayload parseSessionMedia(JSONObject data) {
+        if (data == null || !data.optBoolean("ok", false)) {
+            throw new IllegalStateException("电脑未返回有效媒体内容。");
+        }
+        String b64 = cleanText(data.optString("dataB64",
+                data.optString("dataBase64", data.optString("base64", data.optString("contentB64", "")))));
+        if (b64.isEmpty()) {
+            throw new IllegalStateException("媒体内容为空。");
+        }
+        byte[] decoded;
+        try {
+            decoded = java.util.Base64.getDecoder().decode(b64);
+        } catch (IllegalArgumentException bad) {
+            throw new IllegalStateException("媒体编码格式无效。");
+        }
+        if (decoded.length == 0 || decoded.length > ConversationMaterials.TOTAL) {
+            throw new IllegalStateException("媒体大小超出安全范围。");
+        }
+        String mime = cleanText(data.optString("mimeType",
+                data.optString("mime", data.optString("contentType", ""))));
+        String name = cleanText(data.optString("name", data.optString("fileName", "")));
+        String sha = cleanText(data.optString("sha256", ""));
+        long size = data.optLong("sizeBytes", data.optLong("size", data.optLong("bytes", decoded.length)));
+        return new MediaPayload(name, mime, sha, size, decoded);
+    }
+
+    MediaPayload fetchSessionMedia(Target target, String mediaToken) throws Exception {
+        JSONObject req = sessionMediaBody(target, mediaToken);
+        JSONObject resp = call(req, SESSION_MEDIA);
+        return parseSessionMedia(resp);
+    }
+
+    static JSONObject historyBody(Target target, String cursor) throws Exception {
+        if (!target.ready()) throw new IllegalStateException("请先选定目标会话。");
+        JSONObject body = new JSONObject().put("action", "history").put("targetHostId", target.hostId)
+                .put("sessionId", target.session).put("workspaceDir", target.workspace);
+        if (cursor != null && !cursor.isEmpty()) body.put("cursor", cursor);
+        return body;
+    }
+
+    static JSONObject historyBody(Target target,String cursor,String binding,List<RemoteTurnStore.Entry> rows) throws Exception {
+        JSONObject request=historyBody(target,cursor);
+        if(binding.isEmpty() || "codex".equals(target.hostId) || rows.isEmpty())return request;
+        JSONArray ids=new JSONArray();
+        for(RemoteTurnStore.Entry row:rows) {
+            if(ids.length()>=20)break;
+            ids.put(row.route.requestId);
+        }
+        return scoped(target,request.put("requestIds",ids),binding);
+    }
+    Page history(Target target, String cursor, boolean verifyReceipts) throws Exception {
+        // Only entering, manually refreshing or submitting needs a batch receipt lookup.
+        String binding=verifyReceipts ? scopes.getOrDefault(target.key(),"") : "";
+        JSONObject request=binding.isEmpty() ? historyBody(target,cursor) :
+                historyBody(target,cursor,binding,entries(target));
+        Page page=new Page(target,call(request));
+        markCapability(target,page.receiptSupported);
+        return page;
+    }
+
+    private final Context app;
+    private final ExoHostProfileStore.HostProfile host;
+    private final RemoteTurnStore receipts;
+    // Capabilities are local to the current pane and its authenticated computer.
+    private final ConcurrentHashMap<String,String> scopes=new ConcurrentHashMap<>();
+    private void markCapability(Target t,boolean supported) {
+        if(t.ready() && !"codex".equals(t.hostId))scopes.put(t.key(),supported ? receipts.scope() : "");
+    }
+    boolean known(Target t) {return "codex".equals(t.hostId) || scopes.containsKey(t.key());}
+    boolean canLookup(Target t) {return "codex".equals(t.hostId) || !scopes.getOrDefault(t.key(),"").isEmpty();}
+    String scope(Target t) {
+        if(!known(t))throw new IllegalStateException("请先刷新这条原会话，核对电脑支持的查收方式。");
+        return scopes.getOrDefault(t.key(),"");
+    }
+
+    RemoteCodexChat(Context context, ExoHostProfileStore.HostProfile host) {
+        this.app = context.getApplicationContext();
+        this.host = host;
+        receipts = new RemoteTurnStore(app.getSharedPreferences("remote_codex_receipts", Context.MODE_PRIVATE),host);
+    }
+
+    private JSONObject call(JSONObject body) { return call(body, CHAT); }
+
+    private JSONObject call(JSONObject body, String path) {
+        if (!PairedUpdate.hasEncryptedUpdateChannel(host)) {
+            throw new IllegalStateException("这台电脑还没有可用的已配对加密通道。请先检查我的电脑。");
+        }
+        pairedComputer();
+        boolean idempotent = body == null
+                || SESSION_MEDIA.equals(path)
+                || "history".equals(body.optString("action"))
+                || "receipt".equals(body.optString("action"));
+        ExoRemoteClient.EngineJsonResponse response = ExoRemoteClient.requestEngineJsonOverPairedE2ee(
+                app, host, body == null ? "GET" : "POST", path, body, 24000, idempotent);
+        if (!response.ok || !response.encrypted || response.data == null || !response.data.optBoolean("ok", false)) {
+            int status = response.status;
+            if ("stealth_active".equals(response.error)) throw new IllegalStateException("隐身期间不会连接电脑。");
+            if (status == 401 || status == 403) throw new IllegalStateException("电脑未确认现有配对。请核对所选电脑。");
+            if (SESSION_MEDIA.equals(path)) {
+                if (status == 404) throw new IllegalStateException("电脑尚未支持原图回看或该媒体已过期。");
+                throw new IllegalStateException("暂时无法读取原图，请稍后重试。");
+            }
+            if(ConversationMaterials.PATH.equals(path)) {
+                if(status==404)throw new IllegalStateException("电脑尚未支持分片资料，请更新电脑版。");
+                if(status==400 || status==409 || status==413)throw new IllegalStateException("电脑没有确认这份资料，请核对格式、大小和目标。");
+                throw new IllegalStateException("分片传输中断，已保留确认进度，点发送可继续。");
+            }
+            if (status == 404 || status == 409) throw new IllegalStateException("暂未核对到这条原对话或投递，请稍后刷新。");
+            throw new IllegalStateException("暂时没收到电脑回包。请检查电脑中转与手机网络。");
+        }
+        pairedComputer();
+        return response.data;
+    }
+
+    List<Target> list(String hostId) {
+        if (!supported(hostId)) throw new IllegalStateException("请选择支持列出会话的软件。");
+        JSONObject data=call(null,"codex".equals(hostId) ? LIST : "/api/exoskeleton/mobile/sessions?hostId="+hostId);
+        List<Target> items=targets(data,hostId);
+        boolean enabled=Boolean.TRUE.equals(data.opt("receiptSupported"));
+        for(Target t:items)markCapability(t,enabled);
+        return items;
+    }
+
+    static String relayReceipt(Target target, Receipt request, JSONObject response) {
+        if ("codex".equals(target.hostId) || !target.ready() || !response.optBoolean("ok")
+                || !target.workspace.equals(response.optString("workspaceDir"))
+                || !request.requestId.equals(response.optString("requestId"))) {
+            throw new IllegalStateException("返回的回执与本次会话不一致，请重新核对。");
+        }
+        MobileDeliveryReceipt receipt = new MobileDeliveryReceipt(response,target.hostId,target.session);
+        if (!receipt.validationError.isEmpty() || receipt.deliveryStatus.isEmpty()) {
+            throw new IllegalStateException("该会话暂时没有可确认的投递，未自动重发。");
+        }
+        String display = receipt.displayText(response.optString("reply"));
+        if (receipt.queued) return display;
+        return (receipt.deliveryId.isEmpty() ? "已提交到原会话" : "投递号 " + receipt.deliveryId)
+                + (display.isEmpty() ? "，可刷新查收。" : "\n" + display);
+    }
+
+    String relay(Target target, Receipt request, String text) throws Exception {
+        if ("codex".equals(target.hostId) || text == null) throw new IllegalStateException("请选择支持的原会话。");
+        if(!known(target) || canLookup(target))throw new IllegalStateException("查收能力已改变，未发送。请刷新。");
+        return relayReceipt(target,request,call(body(target,request,text)))+"\n旧版电脑仅支持查看原会话记录。";
+    }
+
+    private void pairedComputer() {
+        ExoHostProfileStore.HostProfile active=ExoHostProfileStore.getActiveHost(app);
+        ConversationMaterials.check(host.samePair(active),
+                "所选电脑已变化，本次传送已停止。");
+    }
+
+    private void sameScope(Target t,String binding) {
+        pairedComputer();
+        if(!binding.equals(scope(t)))throw new IllegalStateException("这条会话的查收方式已变化，已保留资料。");
+    }
+    String materials(Target target,ConversationMaterials.Attempt attempt,java.util.function.Consumer<String> progress) throws Exception {
+        attempt.upload(target,chunk->{
+            sameScope(target,attempt.scope);
+            return call(scoped(target,chunk,attempt.scope),ConversationMaterials.PATH);
+        },progress);
+        sameScope(target,attempt.scope);
+        JSONObject message=scoped(target,attempt.message(target),attempt.scope);
+        boolean tracked=canLookup(target);
+        Receipt route=tracked ? receipts.reserve(target,attempt.requestId,attempt.text,attempt.count()) : null;
+        if(route!=null && !route.deliveryId.isEmpty())
+            throw new IllegalStateException("这批资料已有投递号，请在回执里查收。");
+        attempt.posted=true;
+        if(tracked)TurnReplyAlerts.track(app,host,target,route,attempt.scope);
+        JSONObject data=call(message);
+        String result=attempt.delivery(target,data);
+        if(tracked) {
+            Receipt receipt=storeAnswer(target,route,data);
+            if(!receipt.reply.isEmpty())result+="\n"+receipt.reply;
+            if(!"codex".equals(target.hostId))result+="\n"+receipt.title();
+        } else result+="\n旧版电脑仅支持查看原会话记录。";
+        return result;
+    }
+
+    // A background or notification lookup can only use the matching saved route.
+    // Never call scope() here: a missing scope after re-pairing must not be minted again.
+    Receipt lookupAnswer(TurnReplyIndex.Ref ref) throws Exception {
+        if(!TurnReplyAlerts.allowed(app,host))throw new IllegalStateException("当前不可查收。");
+        Target target=ref.target;
+        String binding="codex".equals(target.hostId)?"":receipts.existingScope();
+        ref.verify(target,binding,RemoteTurnStore.pairKey(host));
+        Receipt route=ref.original(entries(target)).route;
+        JSONObject request=body(target,route,null,binding);
+        JSONObject data=call(request);
+        if(!TurnReplyAlerts.allowed(app,host))throw new IllegalStateException("已退出原配对。");
+        Receipt result=read(target,route,data);
+        if(!proof(target,route,data,result))throw new IllegalStateException("原请求尚未核实，未记录结果。");
+        return receipts.update(target,result);
+    }
+
+    static boolean proof(Target target,Receipt request,JSONObject data,Receipt r) {
+        return Boolean.TRUE.equals(data.opt("ok"))
+                && target.hostId.equals(data.opt("hostId")) && target.session.equals(data.opt("conversationId"))
+                && target.session.equals(data.opt("sessionId")) && workspaceMatches(target.workspace,data)
+                && request.requestId.equals(data.opt("requestId")) && r.requestId.equals(request.requestId)
+                && (request.deliveryId.isEmpty() || request.deliveryId.equals(r.deliveryId))
+                && !r.deliveryId.trim().isEmpty() && r.deliveryId.equals(data.opt("deliveryId"))
+                && data.opt("state") instanceof String && r.state.equals(data.opt("state"))
+                && data.opt("deliveryStatus") instanceof String && !data.optString("deliveryStatus").isEmpty()
+                && (!r.completed || ("replied".equals(r.state) && Boolean.TRUE.equals(data.opt("completed"))
+                    && Boolean.FALSE.equals(data.opt("partial")) && !data.optString("deliveryStatus").startsWith("failed")
+                    && data.opt("reply") instanceof String && !r.reply.trim().isEmpty()));
+    }
+    private Receipt storeAnswer(Target t,Receipt route,JSONObject data) {
+        Receipt r=read(t,route,data);
+        boolean verified=proof(t,route,data,r);
+        if(r.terminal && !verified)
+            throw new IllegalStateException("原请求尚未核实，已保留原编号，请查回执，不要重发。");
+        Receipt result=receipts.update(t,r);
+        if(result==r && verified)TurnReplyAlerts.record(app,host,t,r,false);
+        return result;
+    }
+
+    List<RemoteTurnStore.Entry> entries(Target t) {return receipts.list(t);}
+    Receipt saved(Target t) {
+        List<RemoteTurnStore.Entry> rows=entries(t);
+        return rows.isEmpty() ? null : rows.get(0).route;
+    }
+    Receipt begin(Target t,String body) {
+        return begin(t, body, UUID.randomUUID().toString());
+    }
+    Receipt begin(Target t, String body, String preferredRequestId) {
+        pairedComputer();
+        if(!known(t))throw new IllegalStateException("请刷新原会话后发送。");
+        String requestId = cleanText(preferredRequestId);
+        if (requestId.isEmpty()) requestId = UUID.randomUUID().toString();
+        return canLookup(t) ? receipts.reserve(t,requestId,body,0) : Receipt.pending(requestId,"");
+    }
+
+    static String extractDeliveryId(String materialResult) {
+        if (materialResult == null || materialResult.isEmpty()) return "";
+        int idx = materialResult.indexOf("投递号 ");
+        if (idx < 0) return "";
+        String tail = materialResult.substring(idx + 4).trim();
+        int nl = tail.indexOf('\n');
+        if (nl >= 0) tail = tail.substring(0, nl).trim();
+        int sp = tail.indexOf(' ');
+        if (sp >= 0) tail = tail.substring(0, sp).trim();
+        return tail;
+    }
+
+    Receipt exchange(Target target, Receipt route, String text) throws Exception {
+        if(!canLookup(target))throw new IllegalStateException("这台电脑只支持查看原会话记录。");
+        if(text==null && route.waitingForId()) {
+            for(RemoteTurnStore.Entry row:entries(target))
+                if(row.route.requestId.equals(route.requestId)){route=row.route;break;}
+        }
+        String binding=scope(target);
+        sameScope(target,binding);
+        JSONObject message=body(target,route,text,binding);
+        if(text!=null)TurnReplyAlerts.track(app,host,target,route,binding);
+        return storeAnswer(target,route,call(message));
+    }
+}

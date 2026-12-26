@@ -3,65 +3,65 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="ShellMind v4.2.0 在线交互演示：原生直连电脑与 4G 加密直连、个人热点自动发现、动态切换电脑 AI 宿主、本地离线中文识字、记忆出处与一键标过时、免联网离线演示与华为平板双栏预览">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111214'/%3E%3Cpath d='M8 20l4-6 4 4 4-6 4 8' fill='none' stroke='%23FFFFFF' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<title>ShellMind v4.2.0 · 随身 AI 助手在线交互演示</title>
+<meta name="description" content="ShellMind v4.3.8 在线交互演示：暖纸白与森林青 4-Tab 随身 AI 大脑（助理 / 群聊 / 百宝箱 / 我的）、多模态发图/发 PDF/语音与全屏缩放看原图、统一主副屏视觉识字点击、0 毫秒发消息上屏与思考活态反馈、清爽正式版更新与开发者选项分轨">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231F6F5B'/%3E%3Cpath d='M8 20l4-6 4 4 4-6 4 8' fill='none' stroke='%23FFFFFF' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<title>ShellMind v4.3.8 · 随身 AI 助手在线交互演示</title>
 <style>
   :root {
-    --stage-bg: #ECEEF2;
-    --bg: #FFFFFF;
-    --surface: #F7F7F8;
-    --input-bg: #F2F3F5;
-    --hover-bg: #ECEEF1;
-    --text: #111214;
-    --text-sub: #666A73;
-    --text-muted: #9499A3;
-    --border: #E6E8EC;
-    --border-strong: #D5D9E0;
-    --btn-primary-bg: #111214;
+    --stage-bg: #EBEAE4;
+    --bg: #F7F7F5;
+    --surface: #FFFFFF;
+    --input-bg: #F1F0EA;
+    --hover-bg: #EAE9E2;
+    --text: #1E201E;
+    --text-sub: #646A65;
+    --text-muted: #8D938E;
+    --border: #E5E4DF;
+    --border-strong: #D6D4CC;
+    --btn-primary-bg: #1F6F5B;
     --btn-primary-text: #FFFFFF;
-    --btn-primary-hover: #26282E;
-    --user-bubble-bg: #F2F3F5;
+    --btn-primary-hover: #165B4A;
+    --user-bubble-bg: #E5F3EE;
     --green: #22A06B;
-    --green-text: #16794F;
-    --green-soft: rgba(34, 160, 107, 0.10);
+    --green-text: #165B4A;
+    --green-soft: #E5F3EE;
     --amber: #D97706;
     --amber-text: #B45309;
-    --amber-soft: rgba(217, 119, 6, 0.10);
+    --amber-soft: #FEF3C7;
     --red: #DC2626;
     --red-text: #B91C1C;
-    --red-soft: rgba(220, 38, 38, 0.09);
-    --scrim: rgba(17, 18, 20, 0.32);
-    --shadow-device: 0 22px 60px rgba(17, 18, 20, 0.12), 0 2px 10px rgba(17, 18, 20, 0.06);
-    --shadow-float: 0 10px 30px rgba(17, 18, 20, 0.12);
+    --red-soft: #FEE2E2;
+    --scrim: rgba(30, 32, 30, 0.30);
+    --shadow-device: 0 22px 60px rgba(30, 32, 30, 0.12), 0 2px 10px rgba(30, 32, 30, 0.06);
+    --shadow-float: 0 10px 30px rgba(30, 32, 30, 0.12);
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   }
 
   html[data-theme="dark"] {
-    --stage-bg: #0A0B0D;
-    --bg: #111215;
-    --surface: #181A1F;
-    --input-bg: #1F2228;
-    --hover-bg: #262A32;
-    --text: #F2F3F5;
-    --text-sub: #8D93A0;
-    --text-muted: #646A76;
-    --border: #272B33;
-    --border-strong: #353A45;
-    --btn-primary-bg: #F2F3F5;
-    --btn-primary-text: #111215;
-    --btn-primary-hover: #DCE0E7;
-    --user-bubble-bg: #1F2228;
+    --stage-bg: #0D100F;
+    --bg: #141716;
+    --surface: #1D211F;
+    --input-bg: #252B28;
+    --hover-bg: #2A312E;
+    --text: #ECEEEB;
+    --text-sub: #99A39E;
+    --text-muted: #707A75;
+    --border: #2E3532;
+    --border-strong: #3C4642;
+    --btn-primary-bg: #3BA387;
+    --btn-primary-text: #0E1412;
+    --btn-primary-hover: #4DB89B;
+    --user-bubble-bg: #1C352E;
     --green: #22A06B;
-    --green-text: #3DD696;
-    --green-soft: rgba(34, 160, 107, 0.16);
+    --green-text: #7AD4BC;
+    --green-soft: #1C352E;
     --amber: #D97706;
     --amber-text: #F59E0B;
-    --amber-soft: rgba(217, 119, 6, 0.16);
+    --amber-soft: #332612;
     --red: #DC2626;
     --red-text: #F87171;
-    --red-soft: rgba(220, 38, 38, 0.16);
+    --red-soft: #36191B;
     --scrim: rgba(0, 0, 0, 0.54);
     --shadow-device: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
     --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.45);
@@ -1309,7 +1309,7 @@
 <div class="demo-bar">
   <div class="demo-brand">
     <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 15.5 9 9l4 5 3-4 4 5.5"/></svg>
-    <span>ShellMind v4.2.0</span>
+    <span>ShellMind v4.3.8</span>
     <span class="sub">随身 AI 助手在线交互演示</span>
   </div>
   <div class="demo-tabs" role="tablist">
@@ -1762,9 +1762,9 @@
                 <span>换机与记忆备份</span>
                 <span class="setting-val">导出 / 恢复</span>
               </div>
-              <div class="setting-row" style="cursor:pointer" onclick="showToast('已检查更新：当前为 v4.2.0（支持文件完整性校验原地升级）')">
+              <div class="setting-row" style="cursor:pointer" onclick="showToast('已检查更新：当前为 v4.3.8 正式版（支持 SHA-256 校验覆盖升级；连点版本号 5 次可开开发者选项）')">
                 <span>关于与更新</span>
-                <span class="setting-val">v4.2.0 · 自带校验升级</span>
+                <span class="setting-val">v4.3.8 · 正式版校验升级</span>
               </div>
             </div>
             <button class="advanced-trigger" onclick="toggleAdvanced()">
@@ -1799,7 +1799,7 @@
       <div class="toast" id="toast"></div>
     </div>
   </div>
-  <p class="demo-footnote">ShellMind v4.2.0 在线交互演示：支持体验免联网离线演示、原生直连电脑与 4G 加密直连、个人热点发现、动态切换 AI 宿主、本地离线中文识字、记忆出处一键标过时、应用内校验升级与华为平板双栏。</p>
+  <p class="demo-footnote">ShellMind v4.3.8 在线交互演示：支持体验暖纸白 × 森林青 4-Tab 随身 AI 大脑、多模态发图/发 PDF 与全屏缩放看原图、统一主副屏离线中文识字点击、0 毫秒发消息上屏与思考活态反馈、4G/5G 端到端加密直连电脑与清爽正式版覆盖升级。</p>
 </main>
 
 <script>

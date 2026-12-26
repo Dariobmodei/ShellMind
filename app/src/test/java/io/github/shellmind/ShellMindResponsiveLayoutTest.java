@@ -40,21 +40,34 @@ public class ShellMindResponsiveLayoutTest {
         assertFalse("addFlexBtn must not hardcode dp(...) height in LayoutParams",
                 Pattern.compile("LayoutParams\\s*\\([^;]*,\\s*dp\\(").matcher(flexBody).find());
 
-        // 2. Across entire MainActivity.java, no LinearLayout.LayoutParams may hardcode dp(...) as height
-        Matcher m = Pattern.compile("new\\s+LinearLayout\\.LayoutParams\\s*\\(([^;]+)\\)").matcher(src);
+        // 2. Across entire MainActivity.java and extracted UI controllers, no LinearLayout.LayoutParams may hardcode dp(...) as height
+        List<String> layoutGuardFiles = Arrays.asList(
+                "java/io/github/shellmind/MainActivity.java",
+                "java/io/github/shellmind/WirelessPairingWizardDialog.java",
+                "java/io/github/shellmind/PairConnectDialogController.java",
+                "java/io/github/shellmind/AgentHostSwitcherDialog.java",
+                "java/io/github/shellmind/ModelApiSettingsDialog.java",
+                "java/io/github/shellmind/DesktopFilesBrowserDialog.java",
+                "java/io/github/shellmind/MainDrawerController.java",
+                "java/io/github/shellmind/PocketAndMemoryDialogController.java"
+        );
         List<String> violations = new ArrayList<>();
-        while (m.find()) {
-            String args = m.group(1).replaceAll("\\s+", " ").trim();
-            if (Pattern.compile("^[^,]+,\\s*dp\\(").matcher(args).find()) {
-                violations.add(args);
+        for (String rel : layoutGuardFiles) {
+            String fSrc = readMainFile(rel);
+            Matcher m = Pattern.compile("new\\s+LinearLayout\\.LayoutParams\\s*\\(([^;]+)\\)").matcher(fSrc);
+            while (m.find()) {
+                String args = m.group(1).replaceAll("\\s+", " ").trim();
+                if (Pattern.compile("^[^,]+,\\s*(?:host\\.)?dp\\(").matcher(args).find()) {
+                    violations.add(rel + ": " + args);
+                }
             }
         }
-        assertTrue("MainActivity.java must not hardcode dp(...) height in LinearLayout.LayoutParams, found: " + violations,
+        assertTrue("MainActivity and extracted UI controllers must not hardcode dp(...) height in LinearLayout.LayoutParams, found: " + violations,
                 violations.isEmpty());
 
-        // 3. Export backup button copy simplified cleanly
-        assertTrue("Doctor tab should use concise export button label",
-                src.contains("\"导出配置备份\""));
+        // 3. Legacy doctor tab dead code removed & no verbose parenthetical export button copy
+        assertFalse("Legacy unreachable renderDoctorTab should be removed",
+                src.contains("private void renderDoctorTab()"));
         assertFalse("Verbose parenthetical export button label should be removed",
                 src.contains("\"导出备份配置（不含密钥）\""));
 

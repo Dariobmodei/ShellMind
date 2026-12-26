@@ -114,7 +114,7 @@ public class DeviceAssetCard {
             root.put("deviceTag", Build.MANUFACTURER + " " + Build.MODEL + " (SDK " + Build.VERSION.SDK_INT + ")");
             root.put("defaultIme", Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD));
 
-            // 0. 本应用自身架构、永久过户火种权限家底与内部模块自省卡 (Self-Asset Blueprint)
+            // 0. 本应用自身架构、本机持久化系统授权与内部模块自省卡 (Self-Asset Blueprint)
             root.put("selfBlueprint", SelfDiagnostics.buildSelfBlueprintJson(ctx));
 
             // 0.5 厂商内置高权限大模型矩阵探测（OemPrivilegeDiscovery 动态发现 + 外部 oem-recipes/ 社区配方融合）
@@ -139,7 +139,7 @@ public class DeviceAssetCard {
                     brightCur != null ? brightCur : "auto"));
             hw.put(makeHwAsset("volume", "媒体音量与静音控制", "AudioManager.STREAM_MUSIC", "ready"));
             hw.put(makeHwAsset("flashlight", "相机闪光灯手电筒", "CameraManager.setTorchMode(0, true/false)", "ready"));
-            hw.put(makeHwAsset("clean_shield", "游戏/银行防检测隐私护盾", "PrivilegeSeedManager.enterCleanShieldMode", "ready"));
+            hw.put(makeHwAsset("clean_shield", "游戏/银行隐私隐身保护", "PrivilegeSeedManager.enterCleanShieldMode", "ready"));
             root.put("hardwareControls", hw);
 
             // 2. 原厂语音助手画像
@@ -368,7 +368,7 @@ public class DeviceAssetCard {
                 sb.append("- **原厂语音助手**：").append(sa.optString("brandLabel", "系统助手"))
                         .append(sa.optBoolean("installed") ? "（已就绪）" : "（未检测到）").append('\n');
             }
-            sb.append("- **一句话本地秒控**：手电筒开关、调节屏幕亮度、音量与静音、勿扰模式、防检测隐身模式\n");
+            sb.append("- **一句话本地秒控**：手电筒开关、调节屏幕亮度、音量与静音、勿扰模式、隐私隐身模式\n");
 
             JSONArray compAi = root.optJSONArray("companionAiApps");
             if (compAi != null && compAi.length() > 0) {

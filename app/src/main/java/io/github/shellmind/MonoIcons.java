@@ -44,7 +44,15 @@ public final class MonoIcons {
         DECK,
         GLOBE,
         LINK,
-        PIN
+        PIN,
+        CHAT_BUBBLE,
+        USERS_GROUP,
+        TOOLBOX,
+        USER_CIRCLE,
+        CAPSULE,
+        MONITOR,
+        SPARK,
+        BELL
     }
 
     private MonoIcons() {}
@@ -377,6 +385,68 @@ public final class MonoIcons {
                     p.close();
                     canvas.drawPath(p, paint);
                     canvas.drawLine(12 * s, 13 * s, 12 * s, 20.5f * s, paint);
+                    break;
+                case CHAT_BUBBLE:
+                    p.moveTo(5 * s, 19 * s);
+                    p.lineTo(6.2f * s, 15.2f * s);
+                    p.arcTo(new RectF(4 * s, 4.5f * s, 20 * s, 17.5f * s), 152f, 240f, false);
+                    p.close();
+                    canvas.drawPath(p, paint);
+                    canvas.drawLine(8.5f * s, 9.8f * s, 15.5f * s, 9.8f * s, paint);
+                    canvas.drawLine(8.5f * s, 13f * s, 13f * s, 13f * s, paint);
+                    break;
+                case USERS_GROUP:
+                    canvas.drawCircle(9.2f * s, 8.5f * s, 3.1f * s, paint);
+                    canvas.drawArc(new RectF(3.6f * s, 13.8f * s, 14.8f * s, 22f * s), 180f, 180f, false, paint);
+                    canvas.drawCircle(16.2f * s, 9.5f * s, 2.4f * s, paint);
+                    canvas.drawArc(new RectF(13f * s, 14.6f * s, 20.6f * s, 21.6f * s), 200f, 160f, false, paint);
+                    break;
+                case TOOLBOX:
+                    canvas.drawRoundRect(new RectF(3.8f * s, 8 * s, 20.2f * s, 19.2f * s), 2.6f * s, 2.6f * s, paint);
+                    p.moveTo(8.5f * s, 8 * s);
+                    p.lineTo(8.5f * s, 5.8f * s);
+                    p.quadTo(8.5f * s, 4.5f * s, 9.8f * s, 4.5f * s);
+                    p.lineTo(14.2f * s, 4.5f * s);
+                    p.quadTo(15.5f * s, 4.5f * s, 15.5f * s, 5.8f * s);
+                    p.lineTo(15.5f * s, 8 * s);
+                    canvas.drawPath(p, paint);
+                    canvas.drawLine(3.8f * s, 12.8f * s, 20.2f * s, 12.8f * s, paint);
+                    canvas.drawLine(10.5f * s, 12.8f * s, 13.5f * s, 12.8f * s, paint);
+                    break;
+                case USER_CIRCLE:
+                    canvas.drawCircle(12 * s, 12 * s, 8.5f * s, paint);
+                    canvas.drawCircle(12 * s, 9.3f * s, 2.8f * s, paint);
+                    canvas.drawArc(new RectF(6.8f * s, 14.2f * s, 17.2f * s, 21.8f * s), 195f, 150f, false, paint);
+                    break;
+                case CAPSULE:
+                    canvas.drawRoundRect(new RectF(4.2f * s, 7.5f * s, 19.8f * s, 16.5f * s), 4.5f * s, 4.5f * s, paint);
+                    canvas.drawCircle(9.2f * s, 12 * s, 1.8f * s, fillPaint);
+                    canvas.drawLine(13.2f * s, 12 * s, 16.5f * s, 12 * s, paint);
+                    break;
+                case MONITOR:
+                    canvas.drawRoundRect(new RectF(3.5f * s, 4.5f * s, 20.5f * s, 15.8f * s), 2.2f * s, 2.2f * s, paint);
+                    canvas.drawLine(9 * s, 19.5f * s, 15 * s, 19.5f * s, paint);
+                    canvas.drawLine(12 * s, 15.8f * s, 12 * s, 19.5f * s, paint);
+                    break;
+                case SPARK:
+                    p.moveTo(12 * s, 3.5f * s);
+                    p.quadTo(12.6f * s, 11.4f * s, 20.5f * s, 12 * s);
+                    p.quadTo(12.6f * s, 12.6f * s, 12 * s, 20.5f * s);
+                    p.quadTo(11.4f * s, 12.6f * s, 3.5f * s, 12 * s);
+                    p.quadTo(11.4f * s, 11.4f * s, 12 * s, 3.5f * s);
+                    p.close();
+                    canvas.drawPath(p, paint);
+                    break;
+                case BELL:
+                    p.moveTo(6.2f * s, 16.5f * s);
+                    p.lineTo(17.8f * s, 16.5f * s);
+                    p.lineTo(16.6f * s, 14.2f * s);
+                    p.lineTo(16.6f * s, 10.2f * s);
+                    p.arcTo(new RectF(7.4f * s, 5.2f * s, 16.6f * s, 14.4f * s), 0f, -180f, false);
+                    p.lineTo(7.4f * s, 14.2f * s);
+                    p.close();
+                    canvas.drawPath(p, paint);
+                    canvas.drawArc(new RectF(9.8f * s, 16.8f * s, 14.2f * s, 20.2f * s), 0f, 180f, false, paint);
                     break;
             }
             canvas.restore();

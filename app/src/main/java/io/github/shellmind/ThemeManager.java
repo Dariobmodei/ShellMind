@@ -10,9 +10,9 @@ import org.json.JSONObject;
 import java.util.Locale;
 
 /**
- * ShellMind 4.0 极简亮暗双态主题引擎：
- * - 默认跟随系统亮/暗模式（uiMode），支持抽屉底部一键切换亮/暗；
- * - 严格执行极简克制色板与黑白反色主按钮，仅在状态点、确认与真实错误上使用低噪语义色；
+ * ShellMind 4.3 暖纸白 × 森林青亮暗双态主题引擎（与桌面外骨骼 100% 同血脉）：
+ * - 亮色采用温润暖纸白 (#F7F7F5) 底 + 纯白精致卡片 (#FFFFFF) + 暖米灰次底 (#F1F0EA) + 森林青强调 (#1F6F5B)；
+ * - 暗色采用柔和深墨绿灰 (#141716) 底 + 深卡 (#1D211F) + 柔亮森林青 (#3BA387)，亮暗皆高对比且清爽耐看；
  * - 100% 向后兼容既有自定义 JSON 补丁与持久化字段。
  */
 public class ThemeManager {
@@ -21,53 +21,57 @@ public class ThemeManager {
     public static final String MODE_LIGHT = "light";
     public static final String MODE_DARK = "dark";
 
-    // 定稿亮色色板
-    public static final String LIGHT_BG = "#FFFFFF";
-    public static final String LIGHT_SURFACE = "#F7F7F8";
-    public static final String LIGHT_INPUT_BG = "#F2F3F5";
-    public static final String LIGHT_TEXT = "#111214";
-    public static final String LIGHT_TEXT_SUB = "#666A73";
-    public static final String LIGHT_TEXT_MUTED = "#9499A3";
-    public static final String LIGHT_BORDER = "#E6E8EC";
-    public static final String LIGHT_BORDER_STRONG = "#D5D9E0";
-    public static final String LIGHT_PRIMARY_BG = "#111214";
+    // 定稿亮色色板（暖纸白 × 森林青）
+    public static final String LIGHT_BG = "#F7F7F5";
+    public static final String LIGHT_SURFACE = "#FFFFFF";
+    public static final String LIGHT_INPUT_BG = "#F1F0EA";
+    public static final String LIGHT_TEXT = "#1E201E";
+    public static final String LIGHT_TEXT_SUB = "#646A65";
+    public static final String LIGHT_TEXT_MUTED = "#8D938E";
+    public static final String LIGHT_BORDER = "#E5E4DF";
+    public static final String LIGHT_BORDER_STRONG = "#D6D4CC";
+    public static final String LIGHT_PRIMARY_BG = "#1F6F5B";
     public static final String LIGHT_PRIMARY_FG = "#FFFFFF";
+    public static final String LIGHT_ACCENT_SOFT = "#E5F3EE";
+    public static final String LIGHT_ACCENT_TEXT = "#165B4A";
 
-    // 定稿暗色色板
-    public static final String DARK_BG = "#111215";
-    public static final String DARK_SURFACE = "#181A1F";
-    public static final String DARK_INPUT_BG = "#1F2228";
-    public static final String DARK_TEXT = "#F2F3F5";
-    public static final String DARK_TEXT_SUB = "#8D93A0";
-    public static final String DARK_TEXT_MUTED = "#646A76";
-    public static final String DARK_BORDER = "#272B33";
-    public static final String DARK_BORDER_STRONG = "#353A45";
-    public static final String DARK_PRIMARY_BG = "#F2F3F5";
-    public static final String DARK_PRIMARY_FG = "#111215";
+    // 定稿暗色色板（柔和深墨绿灰 × 森林青）
+    public static final String DARK_BG = "#141716";
+    public static final String DARK_SURFACE = "#1D211F";
+    public static final String DARK_INPUT_BG = "#252B28";
+    public static final String DARK_TEXT = "#ECEEEB";
+    public static final String DARK_TEXT_SUB = "#99A39E";
+    public static final String DARK_TEXT_MUTED = "#707A75";
+    public static final String DARK_BORDER = "#2E3532";
+    public static final String DARK_BORDER_STRONG = "#3C4642";
+    public static final String DARK_PRIMARY_BG = "#3BA387";
+    public static final String DARK_PRIMARY_FG = "#0E1412";
+    public static final String DARK_ACCENT_SOFT = "#1C352E";
+    public static final String DARK_ACCENT_TEXT = "#7AD4BC";
 
-    // 极克制语义色（仅用于状态点、成功确认、提醒、撤回与真实错误）
+    // 克制语义色（状态点、淡青胶囊、琥珀提示、安全急停与真实错误）
     public static final String SEMANTIC_GREEN = "#22A06B";
-    public static final String SEMANTIC_GREEN_TEXT_LIGHT = "#16794F";
-    public static final String SEMANTIC_GREEN_TEXT_DARK = "#3DD696";
-    public static final String SEMANTIC_GREEN_SOFT_LIGHT = "#1A22A06B";
-    public static final String SEMANTIC_GREEN_SOFT_DARK = "#2922A06B";
+    public static final String SEMANTIC_GREEN_TEXT_LIGHT = "#165B4A";
+    public static final String SEMANTIC_GREEN_TEXT_DARK = "#7AD4BC";
+    public static final String SEMANTIC_GREEN_SOFT_LIGHT = "#E5F3EE";
+    public static final String SEMANTIC_GREEN_SOFT_DARK = "#1C352E";
 
     public static final String SEMANTIC_AMBER = "#D97706";
     public static final String SEMANTIC_AMBER_TEXT_LIGHT = "#B45309";
     public static final String SEMANTIC_AMBER_TEXT_DARK = "#F59E0B";
-    public static final String SEMANTIC_AMBER_SOFT_LIGHT = "#1AD97706";
-    public static final String SEMANTIC_AMBER_SOFT_DARK = "#29D97706";
+    public static final String SEMANTIC_AMBER_SOFT_LIGHT = "#FEF3C7";
+    public static final String SEMANTIC_AMBER_SOFT_DARK = "#332612";
 
     public static final String SEMANTIC_RED = "#DC2626";
     public static final String SEMANTIC_RED_TEXT_LIGHT = "#B91C1C";
     public static final String SEMANTIC_RED_TEXT_DARK = "#F87171";
-    public static final String SEMANTIC_RED_SOFT_LIGHT = "#17DC2626";
-    public static final String SEMANTIC_RED_SOFT_DARK = "#29DC2626";
+    public static final String SEMANTIC_RED_SOFT_LIGHT = "#FEE2E2";
+    public static final String SEMANTIC_RED_SOFT_DARK = "#36191B";
 
     public static final String[] PRESET_NAMES = {
             "跟随系统（推荐）",
-            "极简亮色",
-            "极简暗色"
+            "暖纸白",
+            "墨绿深色"
     };
 
     public final String name;
@@ -144,11 +148,11 @@ public class ThemeManager {
 
     public static ThemeManager lightPalette() {
         return new ThemeManager(
-                "极简亮色",
+                "暖纸白",
                 LIGHT_BG,
                 LIGHT_SURFACE,
                 LIGHT_SURFACE,
-                LIGHT_INPUT_BG,
+                LIGHT_ACCENT_SOFT,
                 LIGHT_BORDER,
                 LIGHT_PRIMARY_BG,
                 false,
@@ -159,18 +163,18 @@ public class ThemeManager {
                 LIGHT_TEXT_MUTED,
                 LIGHT_PRIMARY_BG,
                 LIGHT_PRIMARY_FG,
-                16,
+                14,
                 1.0f
         );
     }
 
     public static ThemeManager darkPalette() {
         return new ThemeManager(
-                "极简暗色",
+                "墨绿深色",
                 DARK_BG,
                 DARK_SURFACE,
                 DARK_SURFACE,
-                DARK_INPUT_BG,
+                DARK_ACCENT_SOFT,
                 DARK_BORDER,
                 DARK_PRIMARY_BG,
                 true,
@@ -181,7 +185,7 @@ public class ThemeManager {
                 DARK_TEXT_MUTED,
                 DARK_PRIMARY_BG,
                 DARK_PRIMARY_FG,
-                16,
+                14,
                 1.0f
         );
     }
@@ -306,6 +310,14 @@ public class ThemeManager {
         return updated;
     }
 
+    public String accentSoftHex() {
+        return isDark ? DARK_ACCENT_SOFT : LIGHT_ACCENT_SOFT;
+    }
+
+    public String accentTextHex() {
+        return isDark ? DARK_ACCENT_TEXT : LIGHT_ACCENT_TEXT;
+    }
+
     public String greenTextHex() {
         return isDark ? SEMANTIC_GREEN_TEXT_DARK : SEMANTIC_GREEN_TEXT_LIGHT;
     }
@@ -331,7 +343,7 @@ public class ThemeManager {
     }
 
     public String scrimHex() {
-        return isDark ? "#8A000000" : "#52111214";
+        return isDark ? "#8A000000" : "#4A1E201E";
     }
 
     private static String optNonNullString(JSONObject obj, String key, String fallback) {

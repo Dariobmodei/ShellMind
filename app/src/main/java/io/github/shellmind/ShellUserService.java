@@ -236,6 +236,16 @@ public class ShellUserService extends IShellService.Stub {
     }
 
     @Override
+    public String captureDisplayJpegBase64(int displayId, int maxSide, int quality) {
+        int clampedSide = maxSide > 128 ? Math.min(1440, maxSide) : 1280;
+        int clampedQ = quality >= 30 ? Math.min(95, quality) : 82;
+        if (displayId > 0 && displayId == bgDisplayId) {
+            return captureBgDisplayJpegBase64(clampedSide, clampedQ);
+        }
+        return screencapDisplayFallback(displayId, clampedSide, clampedQ);
+    }
+
+    @Override
     public void releaseBgDisplay() {
         synchronized (bgLock) {
             bgDisplayId = -1;
@@ -526,28 +536,89 @@ public class ShellUserService extends IShellService.Stub {
     private static String screencapDisplayFallback(int displayId, int maxSide, int quality) {
         Process proc = null;
         try {
-            proc = new ProcessBuilder("/system/bin/screencap", "-d", String.valueOf(displayId), "-p").start();
+            String[] argv = (displayId <= 0)
+                    ? new String[]{"/system/bin/screencap", "-p"}
+                    : new String[]{"/system/bin/screencap", "-d", String.valueOf(displayId), "-p"};
+            proc = new ProcessBuilder(argv).start();
             ByteArrayOutputStream pngBuf = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             try (InputStream is = proc.getInputStream()) {
                 int n;
                 while ((n = is.read(buf)) != -1) {
                     pngBuf.write(buf, 0, n);
-                    if (pngBuf.size() > 8 * 1024 * 1024) break;
+                    if (pngBuf.size() > 32 * 1024 * 1024) break;
                 }
             }
-            proc.waitFor(3, TimeUnit.SECONDS);
+            proc.waitFor(8, TimeUnit.SECONDS);
             byte[] png = pngBuf.toByteArray();
             if (png.length < 100) return "";
-            Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
-            byte[] jpeg = compressBitmapScaled(bmp, maxSide, quality);
-            return jpeg != null ? Base64.encodeToString(jpeg, Base64.NO_WRAP) : "";
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
+            int longest = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = 1;
+            int limit = maxSide > 128 ? maxSide : 1280;
+            while (longest > limit * 2 && sample < 8) {
+                sample *= 2;
+                longest /= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length, opts);
+            if (bmp == null) return "";
+            byte[] jpeg = compressBitmapForIpc(bmp, maxSide, quality);
+            return jpeg != null && jpeg.length > 0 ? Base64.encodeToString(jpeg, Base64.NO_WRAP) : "";
         } catch (Throwable t) {
             return "";
         } finally {
             if (proc != null) {
                 try { proc.destroy(); } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    /**
+     * 缩放并压缩为安全通过 Binder IPC 大小上限的 JPEG 字节数组（<= 420KB）。
+     */
+    private static byte[] compressBitmapForIpc(Bitmap src, int maxSide, int quality) {
+        if (src == null) return null;
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            int longest = Math.max(w, h);
+            Bitmap target = src;
+            if (longest > maxSide && maxSide > 0) {
+                float ratio = (float) maxSide / longest;
+                int nw = Math.max(1, Math.round(w * ratio));
+                int nh = Math.max(1, Math.round(h * ratio));
+                target = Bitmap.createScaledBitmap(src, nw, nh, true);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            target.compress(Bitmap.CompressFormat.JPEG, quality, baos);
+            byte[] bytes = baos.toByteArray();
+            if (bytes.length > 420_000) {
+                baos.reset();
+                target.compress(Bitmap.CompressFormat.JPEG, Math.min(65, quality), baos);
+                bytes = baos.toByteArray();
+            }
+            if (bytes.length > 480_000 && Math.max(target.getWidth(), target.getHeight()) > 960) {
+                float ratio = 960f / Math.max(target.getWidth(), target.getHeight());
+                Bitmap smaller = Bitmap.createScaledBitmap(
+                        target,
+                        Math.max(1, Math.round(target.getWidth() * ratio)),
+                        Math.max(1, Math.round(target.getHeight() * ratio)),
+                        true);
+                baos.reset();
+                smaller.compress(Bitmap.CompressFormat.JPEG, 62, baos);
+                bytes = baos.toByteArray();
+                if (smaller != target) smaller.recycle();
+            }
+            if (target != src) target.recycle();
+            src.recycle();
+            return bytes;
+        } catch (Throwable ignored) {
+            try { src.recycle(); } catch (Throwable ignored2) {}
+            return null;
         }
     }
 

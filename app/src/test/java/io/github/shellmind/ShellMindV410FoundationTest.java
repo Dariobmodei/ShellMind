@@ -602,20 +602,28 @@ public class ShellMindV410FoundationTest {
         }
     }
 
-    // 13. 验证 BuildConfig.VERSION_NAME == "4.2.0" (versionCode 35) 与文档/Demo/远程剪贴板别名
+    // 13. 验证 BuildConfig.VERSION_NAME == "4.3.8" (versionCode 51) 与文档/Demo/远程剪贴板别名
     @Test
     public void v410VersionAndClipboardExtractorAligned() throws Exception {
-        assertEquals("4.2.0", BuildConfig.VERSION_NAME);
-        assertEquals(35, BuildConfig.VERSION_CODE);
+        assertEquals("4.3.8", BuildConfig.VERSION_NAME);
+        assertEquals(51, BuildConfig.VERSION_CODE);
         assertEquals("https://remote.example.org/desk",
                 RemoteWebChannelManager.extractUrlFromClipboardText("电脑远程链接：https://remote.example.org/desk，复制即用"));
         assertEquals("", RemoteWebChannelManager.extractUrlFromClipboardText("没有链接的普通消息"));
 
         String changelog = readRepoFile("CHANGELOG.md");
         String demoHtml = readRepoFile("docs/demo/index.html");
-        assertTrue(changelog.contains("## [4.2.0]"));
+        assertTrue(changelog.contains("## v4.3.8") || changelog.contains("## [4.3.8]"));
+        assertTrue(changelog.contains("## [4.3.7]"));
+        assertTrue(changelog.contains("## [4.3.5]"));
+        assertTrue(changelog.contains("## [4.3.4]"));
+        assertTrue(changelog.contains("## [4.3.3]"));
+        assertTrue(changelog.contains("## [4.3.2]"));
+        assertTrue(changelog.contains("## [4.3.1]"));
+        assertTrue(changelog.contains("## [4.3.0]"));
+        assertTrue(changelog.contains("## [4.2.7]"));
         assertTrue(changelog.contains("## [4.1.0]"));
-        assertTrue(demoHtml.contains("ShellMind v4.2.0"));
+        assertTrue(demoHtml.contains("ShellMind v4.3.8"));
         assertFalse("Demo HTML must remain zero color emoji", MonoIcons.containsColorEmoji(demoHtml));
     }
 
@@ -657,17 +665,21 @@ public class ShellMindV410FoundationTest {
         assertFalse("Nested showCustomModelSwitcherDialog must be merged and removed",
                 mainSrc.contains("showCustomModelSwitcherDialog"));
 
-        // 验证 6 项错误空间封口与统一快照接入
-        assertTrue(mainSrc.contains("captureCurrentConnectionSnapshot()"));
-        assertTrue(mainSrc.contains("\"开启语音\""));
-        assertTrue(mainSrc.contains("\"连电脑或填模型密钥解锁\""));
-        assertTrue(mainSrc.contains("当前未连 Wi-Fi 或个人热点 · 连上后自动亮起"));
-        assertTrue(mainSrc.contains("\"完成上面 3 关后自动点亮\""));
-        assertTrue(mainSrc.contains("\"先在旧手机点「导出脱敏备份」复制到剪贴板，这里会自动亮起\""));
-        assertTrue(mainSrc.contains("\"让 AI 处理\""));
-        assertTrue(mainSrc.contains("\"连电脑、配远程页或填手机模型后解锁\""));
-        assertTrue(mainSrc.contains("WirelessAdbPairer.addEndpointListener("));
-        assertTrue(mainSrc.contains("WirelessAdbPairer.removeEndpointListener("));
+        // 验证核心能力门禁与统一快照接入（拍照/选相册在零密钥下解锁离线中文 OCR，电脑文件连电脑后亮起）
+        String uiAllSrc = mainSrc + "\n"
+                + readMainFile("java/io/github/shellmind/PairConnectDialogController.java") + "\n"
+                + readMainFile("java/io/github/shellmind/WirelessPairingWizardDialog.java");
+        assertTrue(uiAllSrc.contains("captureCurrentConnectionSnapshot()"));
+        assertTrue(uiAllSrc.contains("\"开启语音\""));
+        assertTrue(uiAllSrc.contains("CAMERA_MODE_OFFLINE_OCR"));
+        assertTrue(uiAllSrc.contains("\"拍照识图\""));
+        assertTrue(uiAllSrc.contains("当前未连 Wi-Fi 或个人热点 · 连上后自动亮起"));
+        assertTrue(uiAllSrc.contains("\"完成上面 3 关后自动点亮\""));
+        assertTrue(uiAllSrc.contains("\"先在旧手机点「导出脱敏备份」复制到剪贴板，这里会自动亮起\""));
+        assertTrue(uiAllSrc.contains("\"让 AI 处理\""));
+        assertTrue(uiAllSrc.contains("\"连电脑、配远程页或填手机模型后解锁\""));
+        assertTrue(uiAllSrc.contains("WirelessAdbPairer.addEndpointListener("));
+        assertTrue(uiAllSrc.contains("WirelessAdbPairer.removeEndpointListener("));
     }
 
     // 15. 离线取件码「能存就能查」闭环：零网络、零密钥先存后查，取件码相关记录置顶，空库温柔引导
@@ -1380,13 +1392,14 @@ public class ShellMindV410FoundationTest {
         String mainSrc = readMainFile("java/io/github/shellmind/MainActivity.java");
         assertTrue("MainActivity must preserve share card fields and re-render in applyTheme",
                 mainSrc.contains("activeShareCardTitle") && mainSrc.contains("clearShareIntakeCard()"));
-        assertTrue("MainActivity deck header must display clean 当前显示：",
-                mainSrc.contains("\"当前显示：\" + activeNames"));
+        assertFalse("MainActivity must remove legacy magnetic deck dead code",
+                mainSrc.contains("buildMagneticModuleCard"));
         assertFalse("MainActivity must not concatenate duplicate 已按需装入",
                 mainSrc.contains("已按需装入"));
-        assertTrue("MainActivity must track activePairConnectDialogRef and reopen onResume after Wi-Fi jump",
-                mainSrc.contains("activePairConnectDialogRef")
-                        && mainSrc.contains("pairConnectDialogShouldReopenOnResume")
+        String pairCtrlSrc = readMainFile("java/io/github/shellmind/PairConnectDialogController.java");
+        assertTrue("PairConnectDialogController must track activePairConnectDialogRef and reopen onResume after Wi-Fi jump",
+                pairCtrlSrc.contains("activePairConnectDialogRef")
+                        && pairCtrlSrc.contains("pairConnectDialogShouldReopenOnResume")
                         && mainSrc.contains("refreshPairConnectDialogIfNeeded(true)"));
 
         // 用户面关键文件零 AI 自造词守卫（不包括输入兼容别名）
@@ -1439,8 +1452,6 @@ public class ShellMindV410FoundationTest {
         }
 
         String mainSrc = readMainFile("java/io/github/shellmind/MainActivity.java");
-        assertTrue("MainActivity card rendering must gate level 2 on autoStealthGate && AutoStealthGuard.isAutoStealthEnabled",
-                mainSrc.contains("level2Ready && AutoStealthGuard.isAutoStealthEnabled(this)"));
         assertTrue("MainActivity settings row must gate level 2 on autoStealthGate && AutoStealthGuard.isAutoStealthEnabled",
                 mainSrc.contains("snap.autoStealthGate.isReady() && AutoStealthGuard.isAutoStealthEnabled(this)"));
     }
@@ -1460,16 +1471,15 @@ public class ShellMindV410FoundationTest {
         String bareBrief = AiRouterClient.buildDeviceCapabilitiesBrief(bareSnap, false, false, true);
         for (String expected : Arrays.asList(
                 "临时备忘与快递通知自动收取件码",
-                "银行与游戏隐身",
-                "连接电脑共享记忆与传图传文件",
-                "出门免服务器远程连接电脑",
+                "隐私与隐身",
+                "我的电脑与电脑文件",
+                "出门 4G/5G 加密远程直连电脑",
                 "后台副屏替你查软件",
                 "我的记忆",
                 "待开启通知读取权限",
                 "待开启使用情况访问权限",
-                "不要背功能菜单",
-                "先简短问清",
-                "assemble_surface"
+                "不背功能菜单",
+                "不主动摆冗余功能卡片"
         )) {
             assertTrue("Bare capabilities brief missing expected phrase: " + expected,
                     bareBrief.contains(expected));
@@ -1512,7 +1522,7 @@ public class ShellMindV410FoundationTest {
             assertTrue("System prompt must include live device capabilities brief",
                     sysPrompt.contains("本机实时能力简报"));
             assertTrue("System prompt must include consultant guidance",
-                    sysPrompt.contains("不要背功能菜单"));
+                    sysPrompt.contains("不背功能菜单"));
 
             CommandCoordinator.clearSessionHistory(ctx);
             String fallback = "我已经连上了。你平时用手机和电脑最常干什么、最烦哪类琐事？直接说就行，我按你的习惯把最顺手的功能摆到眼前。";
@@ -1535,13 +1545,14 @@ public class ShellMindV410FoundationTest {
             deleteRecursively(tmpDir);
         }
 
-        // 29e. MainActivity 源码闭环守卫：一次性欢迎标记 + pocket 卡片通知读取引导
+        // 29e. MainActivity & PocketAndMemoryDialogController 源码闭环守卫：一次性欢迎标记 + pocket 卡片通知读取引导
         String mainSrc = readMainFile("java/io/github/shellmind/MainActivity.java");
+        String pocketCtrlSrc = readMainFile("java/io/github/shellmind/PocketAndMemoryDialogController.java");
         assertTrue(mainSrc.contains("sm_ai_consultant_welcomed_v1"));
         assertTrue(mainSrc.contains("maybeTriggerFirstAiConsultantGreeting()"));
-        assertTrue(mainSrc.contains("开启自动收取件码"));
-        assertTrue(mainSrc.contains("快递取件码自动收集已开启"));
-        assertTrue(mainSrc.contains("ShellMindNotificationService.isNotificationAccessEnabled(this)"));
+        assertTrue(pocketCtrlSrc.contains("开启自动收取件码"));
+        assertTrue(pocketCtrlSrc.contains("快递取件码自动收集已开启"));
+        assertTrue(pocketCtrlSrc.contains("ShellMindNotificationService.isNotificationAccessEnabled(host)"));
     }
 
     private static String postLocalJson(String urlStr, String jsonBody) throws Exception {

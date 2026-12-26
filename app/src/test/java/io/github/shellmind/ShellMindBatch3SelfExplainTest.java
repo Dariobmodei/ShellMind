@@ -33,18 +33,20 @@ public class ShellMindBatch3SelfExplainTest {
     public void selfExplainSystemGuideIsCompleteConciseAndJargonFree() {
         String guide = SelfExplainGuide.buildSystemPromptGuideBlock();
         assertNotNull(guide);
-        assertTrue("Guide should stay concise and token-frugal (500~1400 chars), actual=" + guide.length(),
-                guide.length() >= 500 && guide.length() <= 1400);
+        assertTrue("Guide should stay concise and token-frugal (600~1800 chars), actual=" + guide.length(),
+                guide.length() >= 600 && guide.length() <= 1800);
 
-        // Covers all 4 required novice scenarios (ShellMind 4.0 real UI paths, zero color emoji)
+        // Covers all required novice scenarios (current real UI paths from ProductTruthRegistry, zero color emoji)
         assertTrue(guide.contains("说话或打字办事"));
-        assertTrue(guide.contains("快捷控制手机开关"));
         assertTrue(guide.contains("后台小屏幕"));
-        assertTrue(guide.contains("连接电脑"));
+        assertTrue(guide.contains(ProductTruthRegistry.SETTINGS_MY_PC));
+        assertTrue(guide.contains(ProductTruthRegistry.SETTINGS_MODEL_KEY));
+        assertTrue(guide.contains(ProductTruthRegistry.SETTINGS_BG_DISPLAY));
+        assertTrue(guide.contains(ProductTruthRegistry.SETTINGS_PRIVACY_STEALTH));
+        assertTrue(guide.contains(ProductTruthRegistry.SETTINGS_MORE));
         assertTrue(guide.contains("随身助理"));
         assertTrue(guide.contains("允许"));
         assertTrue(guide.contains("6 位限时配对码"));
-        assertTrue(guide.contains("进阶选项"));
         assertTrue(guide.contains("临时备忘"));
         assertFalse("System guide must contain zero color emoji", MonoIcons.containsColorEmoji(guide));
 
@@ -66,8 +68,7 @@ public class ShellMindBatch3SelfExplainTest {
 
         String bgReply = SelfExplainGuide.tryBuildOfflineGuideReply("后台小屏幕怎么开？");
         assertNotNull(bgReply);
-        assertTrue(bgReply.contains("进阶选项"));
-        assertTrue(bgReply.contains("后台副屏与无线调试"));
+        assertTrue(bgReply.contains(ProductTruthRegistry.SETTINGS_BG_DISPLAY));
         assertTrue(bgReply.contains("前往无线调试并点出 6 位码"));
         assertFalse("Offline bg-screen guide must contain zero color emoji", MonoIcons.containsColorEmoji(bgReply));
         assertNoJargon("Offline bg-screen guide", bgReply);
@@ -78,8 +79,8 @@ public class ShellMindBatch3SelfExplainTest {
 
         String permReply = SelfExplainGuide.tryBuildOfflineGuideReply("悬浮球权限怎么开");
         assertNotNull(permReply);
-        assertTrue(permReply.contains("进阶选项"));
-        assertTrue(permReply.contains("设备状态体检"));
+        assertTrue(permReply.contains(ProductTruthRegistry.SETTINGS_MORE));
+        assertTrue(permReply.contains(ProductTruthRegistry.SETTINGS_HEALTH_CHECK));
         assertFalse("Offline perm guide must contain zero color emoji", MonoIcons.containsColorEmoji(permReply));
         assertNoJargon("Offline perm guide", permReply);
         assertNoAiHype("Offline perm guide", permReply);

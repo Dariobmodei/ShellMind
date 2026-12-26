@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="sm_bg">#FFFFFF</color>
-    <color name="sm_surface">#F7F7F8</color>
-    <color name="sm_input_bg">#F2F3F5</color>
-    <color name="sm_card">#F7F7F8</color>
-    <color name="sm_border">#E6E8EC</color>
-    <color name="sm_accent">#111214</color>
-    <color name="sm_text">#111214</color>
-    <color name="sm_muted">#666A73</color>
+    <color name="sm_bg">#F7F7F5</color>
+    <color name="sm_surface">#FFFFFF</color>
+    <color name="sm_input_bg">#F1F0EA</color>
+    <color name="sm_card">#FFFFFF</color>
+    <color name="sm_border">#E5E4DF</color>
+    <color name="sm_accent">#1F6F5B</color>
+    <color name="sm_accent_soft">#E5F3EE</color>
+    <color name="sm_accent_text">#165B4A</color>
+    <color name="sm_text">#1E201E</color>
+    <color name="sm_muted">#646A65</color>
 </resources>

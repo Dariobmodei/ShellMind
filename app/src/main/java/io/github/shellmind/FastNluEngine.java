@@ -861,13 +861,13 @@ public class FastNluEngine {
         if (stealthCmd == StealthCommandKind.EXIT) {
             String msg = AutoStealthGuard.exitTrueStealth(ctx);
             boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
-            String badge = failed ? "未能恢复调试开关" : "已退出防检测隐身模式";
+            String badge = failed ? "未能恢复调试开关" : "已退出隐私隐身模式";
             return done(t0, badge, msg);
         }
         if (stealthCmd == StealthCommandKind.ENTER || stealthCmd == StealthCommandKind.ENTER_FORCE_FULL) {
             String msg = AutoStealthGuard.enterTrueStealth(ctx, stealthCmd == StealthCommandKind.ENTER_FORCE_FULL);
             boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
-            String badge = failed ? "未能开启防检测隐身" : "已进入防检测隐身模式";
+            String badge = failed ? "未能开启隐私隐身" : "已进入隐私隐身模式";
             return done(t0, badge, msg);
         }
 
@@ -980,18 +980,18 @@ public class FastNluEngine {
                 return done(t0, "设备体检 " + rep.passCount + "/6", rep.toMarkdown());
             }
 
-            // 3. 防检测隐身模式（统一走 AutoStealthGuard 1 级真隐身与无损恢复，零 WRITE_SECURE_SETTINGS 亦可生效）
+            // 3. 隐私隐身模式（统一走 AutoStealthGuard 1 级真隐身与无损恢复，零 WRITE_SECURE_SETTINGS 亦可生效）
             if (tags.contains("RESTORE_DEV") || (tags.contains("SHIELD") && wantOff)) {
                 String msg = AutoStealthGuard.exitTrueStealth(ctx);
                 boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
-                String badge = failed ? "未能恢复调试开关" : "已退出防检测隐身模式";
+                String badge = failed ? "未能恢复调试开关" : "已退出隐私隐身模式";
                 return done(t0, badge, msg);
             }
             if (tags.contains("SHIELD")) {
                 boolean forceFull = text.contains("彻底") || text.contains("强制") || text.contains("全关");
                 String msg = AutoStealthGuard.enterTrueStealth(ctx, forceFull);
                 boolean failed = msg != null && (msg.startsWith("❌") || msg.contains("未能"));
-                String badge = failed ? "未能开启防检测隐身" : "已进入防检测隐身模式";
+                String badge = failed ? "未能开启隐私隐身" : "已进入隐私隐身模式";
                 return done(t0, badge, msg);
             }
 
@@ -1038,7 +1038,7 @@ public class FastNluEngine {
                 boolean changed = (hasWrite && putOk) || (nextVal != cur && after == nextVal) || (putOk && after == nextVal);
                 if (!hasWrite && !changed) {
                     return done(t0, "需开启修改系统设置权限",
-                            "尚未授予「修改系统设置」权限，屏幕亮度未改变。请从左侧滑开抽屉，点底部「设置」→ 展开「进阶选项」→「设备状态体检」开启权限。");
+                            "尚未授予「修改系统设置」权限，屏幕亮度未改变。请打开" + ProductTruthRegistry.PATH_HEALTH_CHECK + "开启权限。");
                 }
                 StateSnapshotManager.snapshotBrightnessWithValues(beforeMode, cur);
                 int shownPct = Math.round(nextVal * 100f / 255f);
@@ -1090,7 +1090,7 @@ public class FastNluEngine {
                         boolean notifOk = !ringerBlocked && (afterNotif == targetNotif);
 
                         if (!musicOk && !ringOk && !notifOk) {
-                            return done(t0, "静音操作未生效", "系统限制了当前音量修改，请手动调整音量键，或在「设置」→「进阶选项」检查权限。");
+                            return done(t0, "静音操作未生效", "系统限制了当前音量修改，请手动调整音量键，或在" + ProductTruthRegistry.PATH_HEALTH_CHECK + "检查权限。");
                         }
                         StateSnapshotManager.snapshotVolumeStreams(
                                 isMute ? "静音前音量" : "取消静音前音量",
@@ -1464,14 +1464,14 @@ public class FastNluEngine {
         if (!port.hasWriteSecureSettings()) {
             return new DndToggleOutcome(false, false, false,
                     "需开启勿扰控制权限",
-                    "尚未授予「勿扰访问权限」，勿扰状态未改变。请前往系统「勿扰访问权限」，或从左侧抽屉「设置」→ 展开「进阶选项」→「设备状态体检」开启后再试。");
+                    "尚未授予「勿扰访问权限」，勿扰状态未改变。请前往系统「勿扰访问权限」，或打开" + ProductTruthRegistry.PATH_HEALTH_CHECK + "开启后再试。");
         }
 
         boolean zenPutOk = port.putGlobalZenMode(targetZen);
         if (!zenPutOk) {
             return new DndToggleOutcome(false, false, false,
                     "需开启勿扰控制权限",
-                    "尚未授予「勿扰访问权限」，勿扰状态未改变。请前往系统「勿扰访问权限」，或从左侧抽屉「设置」→ 展开「进阶选项」→「设备状态体检」开启后再试。");
+                    "尚未授予「勿扰访问权限」，勿扰状态未改变。请前往系统「勿扰访问权限」，或打开" + ProductTruthRegistry.PATH_HEALTH_CHECK + "开启后再试。");
         }
 
         if (verifyDelayMs > 0L) {

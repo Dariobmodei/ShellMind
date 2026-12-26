@@ -332,7 +332,7 @@ public class OnboardingWizard {
         keyBtnRow.addView(btnPasteKey);
         root.addView(keyBtnRow);
 
-        EditText etKey = makeStyledEdit(activity, theme, sp.getString("api_key", ""),
+        EditText etKey = makeStyledEdit(activity, theme, SecureCredentialStore.getSlotApiKey(activity, "primary"),
                 "粘贴你的模型密钥（仅加密保存在本机）…", true, density);
         root.addView(etKey);
 
@@ -402,7 +402,7 @@ public class OnboardingWizard {
         TextView permGuide = new TextView(activity);
         permGuide.setText(
                 "• 永久免连电脑权限（推荐）：授权一次后拔线和重启都有效，无需额外安装第三方辅助工具。\n"
-                        + "• 后台小屏幕与权限共享：可在「快捷操作」按需一键唤醒。\n"
+                        + "• 后台副屏与权限共享：可在「设置 → " + ProductTruthRegistry.SETTINGS_BG_DISPLAY + "」按需唤醒，激活后拔线或切 4G/5G 照常运行。\n"
                         + "• 普通手机完全不需要刷机就能直接用；已获取高级权限的设备直接授权即可。");
         permGuide.setTextColor(textSub);
         permGuide.setTextSize(12f);
@@ -473,9 +473,11 @@ public class OnboardingWizard {
                 btnShizukuAction.setText("完整授权已就绪");
                 btnShizukuAction.setOnClickListener(v -> toastApp(activity, "永久权限与后台小屏幕均已就绪", Toast.LENGTH_SHORT));
             } else if (hasSeed) {
-                sb.append("• 后台小屏幕：待命（可在「快捷操作」按需唤醒）\n");
+                sb.append("• 后台副屏：待命（可在「设置 → ").append(ProductTruthRegistry.SETTINGS_BG_DISPLAY).append("」按需唤醒）\n");
                 btnShizukuAction.setText("永久授权已激活");
-                btnShizukuAction.setOnClickListener(v -> toastApp(activity, "永久权限已就绪，如需开启后台小屏幕请前往「快捷操作」唤醒。", Toast.LENGTH_SHORT));
+                btnShizukuAction.setOnClickListener(v -> toastApp(activity,
+                        "永久权限已就绪，如需开启后台副屏请前往「设置 → " + ProductTruthRegistry.SETTINGS_BG_DISPLAY + "」唤醒。",
+                        Toast.LENGTH_SHORT));
             } else if (shiRunning) {
                 sb.append("• 权限辅助服务运行中，点下方按钮一键授权\n");
                 btnShizukuAction.setText("一键完成权限授权");

@@ -295,6 +295,9 @@ public class CommandCoordinator {
 
     public interface UiSink {
         void onUserTurn(String text);
+        default void onUserTurn(String text, List<HarnessSessionStore.Attachment> attachments) {
+            onUserTurn(text);
+        }
         void onFastReflexHit(FastNluEngine.FastResult result);
         void onSystemNote(String note);
         void onThought(String thought);
@@ -320,6 +323,14 @@ public class CommandCoordinator {
         default void onEngineQuestionsReceived(List<ExoRemoteClient.EngineQuestion> questions) {}
         default void onEngineChannelUsed(String channelUsed, boolean encrypted) {}
         default void onDesktopConnectionLost(String reason) {}
+        default void onStreamStateChanged(String transportMode, String channelUsed, boolean fullDuplex) {}
+        default void onStreamMirrorUpdated(ExoStreamHub.MirrorSnapshot mirror) {}
+        default void onStreamAssistantDelta(
+                String requestId, String actorLabel, String accumulatedText, String stageNote, JSONObject artifact) {}
+        default void onStreamAssistantDone(
+                String requestId, String actorLabel, String finalText, boolean ok, String error) {}
+        default void onStreamDecisionRevoked(List<String> resolvedIds) {}
+        default void onStreamControlAck(String action, boolean ok, String message, JSONObject raw) {}
         default boolean isDesktopOnlineCachedForRouting() { return false; }
         default void onAssistantMessageWithMemoryRefs(
                 String markdown, String modelTag, List<ExoRemoteClient.MemoryRef> memoryRefs) {
@@ -403,6 +414,267 @@ public class CommandCoordinator {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, RealtimeApprovalRequest> ACTIVE_APPROVAL_REQUESTS =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, ExoRemoteClient.EngineQuestion> PENDING_REMOTE_QUESTIONS =
+            new ConcurrentHashMap<>();
+    private static final String PREF_PENDING_REMOTE_DECISIONS = "exo_pending_remote_decisions_v1";
+
+    public static final class NotificationPostResult {
+        public final boolean posted;
+        public final String reason;
+
+        public NotificationPostResult(boolean posted, String reason) {
+            this.posted = posted;
+            this.reason = reason != null ? reason.trim() : "";
+        }
+    }
+
+    public static final class DecisionPushReport {
+        public final boolean persistedInInbox;
+        public final boolean notificationPosted;
+        public final String notificationReason;
+        public final boolean openedByUser;
+        public final boolean resolved;
+        public final int questionCount;
+        public final int resolvedRevokedCount;
+        public final List<String> questionIds;
+        public final boolean uiVisible;
+
+        public DecisionPushReport(
+                boolean persistedInInbox,
+                boolean notificationPosted,
+                String notificationReason,
+                boolean openedByUser,
+                boolean resolved,
+                int questionCount,
+                int resolvedRevokedCount,
+                List<String> questionIds,
+                boolean uiVisible
+        ) {
+            this.persistedInInbox = persistedInInbox;
+            this.notificationPosted = notificationPosted;
+            this.notificationReason = notificationReason != null ? notificationReason.trim() : "";
+            this.openedByUser = openedByUser;
+            this.resolved = resolved;
+            this.questionCount = Math.max(0, questionCount);
+            this.resolvedRevokedCount = Math.max(0, resolvedRevokedCount);
+            this.questionIds = questionIds != null
+                    ? Collections.unmodifiableList(new ArrayList<>(questionIds))
+                    : Collections.emptyList();
+            this.uiVisible = uiVisible;
+        }
+
+        public JSONObject toResultJson() {
+            JSONObject out = new JSONObject();
+            try {
+                out.put("persistedInInbox", persistedInInbox);
+                out.put("notificationPosted", notificationPosted);
+                if (!notificationReason.isEmpty()) {
+                    out.put("notificationReason", notificationReason);
+                }
+                out.put("openedByUser", openedByUser);
+                out.put("resolved", resolved);
+                out.put("questionCount", questionCount);
+                out.put("resolvedRevokedCount", resolvedRevokedCount);
+                JSONArray arr = new JSONArray();
+                for (String qid : questionIds) arr.put(qid);
+                out.put("questionIds", arr);
+                out.put("uiVisible", uiVisible);
+            } catch (Throwable ignored) {}
+            return out;
+        }
+    }
+
+    public static List<ExoRemoteClient.EngineQuestion> getPendingRemoteQuestions() {
+        return getPendingRemoteQuestions(null);
+    }
+
+    public static List<ExoRemoteClient.EngineQuestion> getPendingRemoteQuestions(Context ctx) {
+        if (ctx != null && PENDING_REMOTE_QUESTIONS.isEmpty()) {
+            loadPendingRemoteQuestionsFromDisk(ctx);
+        }
+        return new ArrayList<>(PENDING_REMOTE_QUESTIONS.values());
+    }
+
+    public static void removePendingRemoteQuestion(String questionId) {
+        removePendingRemoteQuestion(null, questionId);
+    }
+
+    public static void removePendingRemoteQuestion(Context ctx, String questionId) {
+        if (questionId == null || questionId.trim().isEmpty()) return;
+        PENDING_REMOTE_QUESTIONS.remove(questionId.trim());
+        if (ctx != null) {
+            persistPendingRemoteQuestionsToDisk(ctx);
+        }
+    }
+
+    static void clearPendingRemoteQuestionsForTest(Context ctx) {
+        PENDING_REMOTE_QUESTIONS.clear();
+        if (ctx != null) {
+            persistPendingRemoteQuestionsToDisk(ctx);
+        }
+    }
+
+    private static void persistPendingRemoteQuestionsToDisk(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            android.content.SharedPreferences sp = ConfigManager.prefs(app);
+            if (sp == null) return;
+            JSONArray arr = new JSONArray();
+            for (ExoRemoteClient.EngineQuestion q : PENDING_REMOTE_QUESTIONS.values()) {
+                if (q == null || q.questionId.isEmpty()) continue;
+                JSONObject o = new JSONObject();
+                o.put("questionId", q.questionId);
+                o.put("title", q.title);
+                o.put("detail", q.detail);
+                o.put("hostName", q.hostName);
+                o.put("workspaceDir", q.workspaceDir);
+                o.put("sourceHostId", q.sourceHostId);
+                o.put("artifactVersion", q.artifactVersion);
+                JSONArray opts = new JSONArray();
+                for (String opt : q.options) opts.put(opt);
+                o.put("options", opts);
+                arr.put(o);
+            }
+            sp.edit().putString(PREF_PENDING_REMOTE_DECISIONS, arr.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void loadPendingRemoteQuestionsFromDisk(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            android.content.SharedPreferences sp = ConfigManager.prefs(app);
+            if (sp == null) return;
+            String raw = sp.getString(PREF_PENDING_REMOTE_DECISIONS, "").trim();
+            if (raw.isEmpty()) return;
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String qid = o.optString("questionId", "").trim();
+                if (qid.isEmpty()) continue;
+                List<String> opts = new ArrayList<>();
+                JSONArray oa = o.optJSONArray("options");
+                if (oa != null) {
+                    for (int j = 0; j < oa.length(); j++) {
+                        String s = oa.optString(j, "").trim();
+                        if (!s.isEmpty()) opts.add(s);
+                    }
+                }
+                if (opts.isEmpty()) {
+                    opts.add("同意继续");
+                    opts.add("暂不执行");
+                }
+                PENDING_REMOTE_QUESTIONS.putIfAbsent(qid, new ExoRemoteClient.EngineQuestion(
+                        qid, o.optString("title", ""), o.optString("detail", ""),
+                        o.optString("hostName", "电脑端"), opts, o.optString("artifactVersion", ""),
+                        o.optString("sourceHostId", ""), o.optString("workspaceDir", "")));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 兼容旧签名的远程待拍板推送入口。
+     */
+    public static boolean notifyRemoteDecisionPush(
+            Context ctx,
+            List<ExoRemoteClient.EngineQuestion> questions,
+            List<String> resolvedIds
+    ) {
+        DecisionPushReport r = notifyRemoteDecisionPushDetailed(ctx, questions, resolvedIds);
+        return r.persistedInInbox || r.resolvedRevokedCount > 0;
+    }
+
+    /**
+     * A5 诚实区分入库、通知展示与用户查看/拍板状态的远程待拍板推送入口：
+     * - persistedInInbox: 仅当至少有 1 条有效待办写入待办库并落盘才为 true（空列表/仅撤销 ID 诚实报 false）；
+     * - notificationPosted: 仅当 NotificationManager 真实成功发出通知才为 true（无权限/通知关闭/空/仅撤销诚实报 false + notificationReason）；
+     * - openedByUser / resolved: 推送当下固定诚实为 false，绝不虚报用户已读或已解决。
+     */
+    public static DecisionPushReport notifyRemoteDecisionPushDetailed(
+            Context ctx,
+            List<ExoRemoteClient.EngineQuestion> questions,
+            List<String> resolvedIds
+    ) {
+        Context app = ctx != null
+                ? (ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx)
+                : null;
+        int revokedCount = 0;
+        if (resolvedIds != null && !resolvedIds.isEmpty()) {
+            for (String rid : resolvedIds) {
+                String clean = rid != null ? rid.trim() : "";
+                if (clean.isEmpty()) continue;
+                revokedCount++;
+                PENDING_REMOTE_QUESTIONS.remove(clean);
+                if (app != null) {
+                    ExoNotificationSync.cancelApprovalNotification(app, clean);
+                    dismissApprovalAlert(app, clean, true);
+                }
+            }
+        }
+        List<ExoRemoteClient.EngineQuestion> validList = new ArrayList<>();
+        List<String> validIds = new ArrayList<>();
+        boolean anyPosted = false;
+        String lastNotifReason = "";
+        int newInsertedCount = 0;
+        if (questions != null) {
+            for (ExoRemoteClient.EngineQuestion q : questions) {
+                if (q == null || q.questionId.isEmpty()) continue;
+                boolean isNew = PENDING_REMOTE_QUESTIONS.put(q.questionId, q) == null;
+                validList.add(q);
+                validIds.add(q.questionId);
+                if (isNew) {
+                    newInsertedCount++;
+                    String title = !q.hostName.isEmpty()
+                            ? ("电脑待拍板 · " + q.hostName)
+                            : "电脑端任务待你拍板";
+                    String detail = !q.title.isEmpty()
+                            ? q.title
+                            : (!q.detail.isEmpty() ? q.detail : "点此打开 ShellMind 快速放行");
+                    NotificationPostResult npr = postUrgentDesktopNotificationDetailed(app, q.questionId, title, detail);
+                    if (npr.posted) {
+                        anyPosted = true;
+                    } else if (lastNotifReason.isEmpty() && !npr.reason.isEmpty()) {
+                        lastNotifReason = npr.reason;
+                    }
+                }
+            }
+        }
+        if (app != null && (!validList.isEmpty() || revokedCount > 0)) {
+            persistPendingRemoteQuestionsToDisk(app);
+        }
+        UiSink sink = activeSink;
+        if (sink != null && !validList.isEmpty()) {
+            sink.onEngineQuestionsReceived(validList);
+        }
+
+        boolean persistedInInbox = !validList.isEmpty();
+        boolean notifPosted = persistedInInbox && anyPosted;
+        String notifReason = "";
+        if (!notifPosted) {
+            if (validList.isEmpty()) {
+                notifReason = revokedCount > 0 ? "resolve_only" : "empty_questions";
+            } else if (newInsertedCount == 0) {
+                notifReason = "duplicate_already_in_inbox";
+            } else if (!lastNotifReason.isEmpty()) {
+                notifReason = lastNotifReason;
+            } else {
+                notifReason = "notification_not_posted";
+            }
+        }
+        return new DecisionPushReport(
+                persistedInInbox,
+                notifPosted,
+                notifReason,
+                false,
+                false,
+                validList.size(),
+                revokedCount,
+                validIds,
+                MainActivity.isActivityVisible()
+        );
+    }
 
     public static List<RealtimeApprovalRequest> getActiveApprovalRequests() {
         return new ArrayList<>(ACTIVE_APPROVAL_REQUESTS.values());
@@ -493,6 +765,40 @@ public class CommandCoordinator {
     public static void notifyConfigUpdated() {
         UiSink s = activeSink;
         if (s != null) s.onConfigUpdated();
+    }
+
+    public static void notifyStreamStateChanged(String transportMode, String channelUsed, boolean fullDuplex) {
+        UiSink s = activeSink;
+        if (s != null) s.onStreamStateChanged(transportMode, channelUsed, fullDuplex);
+    }
+
+    public static void notifyStreamMirrorUpdated(ExoStreamHub.MirrorSnapshot mirror) {
+        UiSink s = activeSink;
+        if (s != null && mirror != null) s.onStreamMirrorUpdated(mirror);
+    }
+
+    public static void notifyStreamAssistantDelta(
+            String requestId, String actorLabel, String accumulatedText, String stageNote, JSONObject artifact) {
+        UiSink s = activeSink;
+        if (s != null) s.onStreamAssistantDelta(requestId, actorLabel, accumulatedText, stageNote, artifact);
+    }
+
+    public static void notifyStreamAssistantDone(
+            String requestId, String actorLabel, String finalText, boolean ok, String error) {
+        UiSink s = activeSink;
+        if (s != null) s.onStreamAssistantDone(requestId, actorLabel, finalText, ok, error);
+    }
+
+    public static void notifyStreamDecisionRevoked(List<String> resolvedIds) {
+        UiSink s = activeSink;
+        if (s != null && resolvedIds != null && !resolvedIds.isEmpty()) {
+            s.onStreamDecisionRevoked(resolvedIds);
+        }
+    }
+
+    public static void notifyStreamControlAck(String action, boolean ok, String message, JSONObject raw) {
+        UiSink s = activeSink;
+        if (s != null) s.onStreamControlAck(action, ok, message, raw);
     }
 
     public static boolean isAgentLoopRunning() {
@@ -640,9 +946,21 @@ public class CommandCoordinator {
     }
 
     private static void emitUserTurn(Context app, String sessionId, String text) {
-        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_USER, "你", text, true, null);
+        emitUserTurn(app, sessionId, text, null);
+    }
+
+    private static void emitUserTurn(
+            Context app,
+            String sessionId,
+            String text,
+            List<HarnessSessionStore.Attachment> attachments
+    ) {
+        List<HarnessSessionStore.Attachment> safeAtts = attachments != null
+                ? attachments : Collections.emptyList();
+        HarnessSessionStore.appendTimelineEvent(
+                app, sessionId, HarnessSessionStore.TYPE_USER, "你", text, true, null, null, safeAtts);
         UiSink sink = activeSink;
-        if (sink != null) sink.onUserTurn(text);
+        if (sink != null) sink.onUserTurn(text, safeAtts);
     }
 
     private static void emitFastReflexHit(Context app, String sessionId, FastNluEngine.FastResult result) {
@@ -911,6 +1229,7 @@ public class CommandCoordinator {
 
     public static void requestEmergencyStop(Context ctx, String reason) {
         emergencyStopRequested = true;
+        ExecutionGuard.cancelActiveTurn(reason != null ? reason : "人工中止", false);
         cancelPendingContinuousVoiceTurn();
         Context app = ctx.getApplicationContext();
         String sid = ensureSessionLoaded(app);
@@ -918,6 +1237,21 @@ public class CommandCoordinator {
         FeedbackController.pulseWarn(app);
         String msg = "已紧急制动：" + (reason != null ? reason : "人工中止");
         OverlayHudManager.updateStatus(app, "已急停", msg);
+        emitSystemNote(app, sid, msg);
+    }
+
+    public static void requestHumanTakeover(Context ctx, String triggerText) {
+        emergencyStopRequested = true;
+        ExecutionGuard.cancelActiveTurn("human_takeover", true);
+        cancelPendingContinuousVoiceTurn();
+        Context app = ctx.getApplicationContext();
+        String sid = ensureSessionLoaded(app);
+        ExoNotificationSync.cancelTaskProgress(app, "local_agent");
+        ExoNotificationSync.cancelTaskProgress(app, "engine_chat");
+        PrivilegeSeedManager.disableOwnAccessibilityIfPulsedOnly(app);
+        FeedbackController.pulseListen(app);
+        String msg = "已停手交给你。你操作完后直接说「继续」，我会先重新看一眼当前页面状态再接着处理。";
+        OverlayHudManager.updateStatus(app, "已交由你操作", "完成后说「继续」");
         emitSystemNote(app, sid, msg);
     }
 
@@ -1326,7 +1660,7 @@ public class CommandCoordinator {
             byte[] audioWavBytes,
             boolean fromVoiceWake
     ) {
-        dispatchMultimodalAsync(ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, false);
+        dispatchMultimodalAsync(ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, false, null);
     }
 
     public static void dispatchMultimodalAsync(
@@ -1337,8 +1671,45 @@ public class CommandCoordinator {
             boolean fromVoiceWake,
             boolean forceEscalateMainBrain
     ) {
+        dispatchMultimodalAsync(ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, forceEscalateMainBrain, null);
+    }
+
+    public static void dispatchMultimodalAsync(
+            Context ctx,
+            String rawInput,
+            String imageJpegB64,
+            byte[] audioWavBytes,
+            boolean fromVoiceWake,
+            boolean forceEscalateMainBrain,
+            List<HarnessSessionStore.Attachment> preSavedAttachments
+    ) {
         dispatchMultimodalInternal(
-                ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, forceEscalateMainBrain, false, null);
+                ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, forceEscalateMainBrain, false, null, preSavedAttachments);
+    }
+
+    static String resolveUserDisplayTurn(
+            String rawInput,
+            boolean hasImage,
+            boolean hasAudio,
+            boolean forceEscalateMainBrain,
+            String userDisplayOverride
+    ) {
+        if (userDisplayOverride != null && !userDisplayOverride.trim().isEmpty()) {
+            return userDisplayOverride.trim();
+        }
+        String trimmed = rawInput != null ? rawInput.trim() : "";
+        if (hasAudio && (trimmed.isEmpty()
+                || trimmed.startsWith("请结合本机资产卡听取这段语音指令")
+                || "请听取并执行语音指令".equals(trimmed))) {
+            return "";
+        }
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        if (forceEscalateMainBrain) {
+            return "[请电脑仔细想一想] " + trimmed;
+        }
+        return trimmed;
     }
 
     private static void dispatchMultimodalInternal(
@@ -1351,21 +1722,43 @@ public class CommandCoordinator {
             boolean bypassExoForThisTurn,
             String userDisplayOverride
     ) {
+        dispatchMultimodalInternal(
+                ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, forceEscalateMainBrain, bypassExoForThisTurn, userDisplayOverride, null);
+    }
+
+    private static void dispatchMultimodalInternal(
+            Context ctx,
+            String rawInput,
+            String imageJpegB64,
+            byte[] audioWavBytes,
+            boolean fromVoiceWake,
+            boolean forceEscalateMainBrain,
+            boolean bypassExoForThisTurn,
+            String userDisplayOverride,
+            List<HarnessSessionStore.Attachment> preSavedAttachments
+    ) {
         boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
         boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
-        if (ctx == null || (!hasImage && !hasAudio && (rawInput == null || rawInput.trim().isEmpty()))) return;
+        boolean hasPreSaved = preSavedAttachments != null && !preSavedAttachments.isEmpty();
+        if (ctx == null || (!hasImage && !hasAudio && !hasPreSaved && (rawInput == null || rawInput.trim().isEmpty()))) return;
 
         final Context app = ctx.getApplicationContext();
         final String text = (rawInput != null && !rawInput.trim().isEmpty())
                 ? rawInput.trim()
                 : (hasImage ? "请帮我查看并处理这张图片里的内容" : "请听取并执行语音指令");
-        if (!hasImage && !hasAudio && !forceEscalateMainBrain && handleUserCommand(app, text)) {
+        final ExoStreamHub.ExplicitTarget pinned = ExoStreamHub.explicitTarget();
+        if (pinned == null && !hasImage && !hasAudio && !hasPreSaved && !forceEscalateMainBrain && handleUserCommand(app, text)) {
             return;
         }
         final String sessionId = ensureSessionLoaded(app);
 
         if (agentLoopRunning.get()) {
-            if (!hasImage && !hasAudio) {
+            if (!hasImage && !hasAudio && !hasPreSaved) {
+                if (ExecutionGuard.isHumanTakeoverCommand(text)) {
+                    emitUserTurn(app, sessionId, text);
+                    requestHumanTakeover(app, text);
+                    return;
+                }
                 injectUserSteer(app, text);
             } else {
                 String msg = "上一轮任务还在执行中，请等几秒完成或先停止后再发送图片或语音。";
@@ -1375,33 +1768,92 @@ public class CommandCoordinator {
             return;
         }
 
-        String displayTurn = text;
-        if (userDisplayOverride != null && !userDisplayOverride.trim().isEmpty()) {
-            displayTurn = userDisplayOverride.trim();
-        } else {
-            if (forceEscalateMainBrain) displayTurn = "[请电脑仔细想一想] " + text;
-            if (hasImage) displayTurn = "[附图片] " + text;
-            else if (hasAudio) displayTurn = "[语音指令]";
+        if (!hasImage && !hasAudio && !hasPreSaved && ExecutionGuard.isHumanTakeoverCommand(text)) {
+            emitUserTurn(app, sessionId, text);
+            requestHumanTakeover(app, text);
+            return;
         }
 
-        emitUserTurn(app, sessionId, displayTurn);
+        final String resumePrefix = (!hasImage && !hasAudio && !hasPreSaved && ExecutionGuard.isResumeAfterTakeoverCommand(text))
+                ? ExecutionGuard.consumeResumePromptPrefix()
+                : "";
+        final String effectiveText = resumePrefix.isEmpty() ? text : (resumePrefix + text);
+        final boolean localOnlyConstraint = ExecutionGuard.detectExplicitLocalOnlyConstraint(text);
+
+        List<HarnessSessionStore.Attachment> turnAttachments = new ArrayList<>();
+        if (hasPreSaved) {
+            for (HarnessSessionStore.Attachment att : preSavedAttachments) {
+                if (att != null) turnAttachments.add(att);
+            }
+        } else {
+            if (hasImage) {
+                HarnessSessionStore.Attachment imgAtt =
+                        ChatAttachmentMedia.saveJpegBase64AsAttachment(app, imageJpegB64, "图片.jpg");
+                if (imgAtt != null) turnAttachments.add(imgAtt);
+            }
+            if (hasAudio) {
+                HarnessSessionStore.Attachment audAtt =
+                        ChatAttachmentMedia.saveAudioAttachment(app, audioWavBytes, "语音消息.wav");
+                if (audAtt != null) {
+                    turnAttachments.add(audAtt);
+                } else {
+                    turnAttachments.add(new HarnessSessionStore.Attachment(
+                            HarnessSessionStore.Attachment.KIND_AUDIO, "", "语音消息", audioWavBytes.length));
+                }
+            }
+        }
+
+        String displayTurn = resolveUserDisplayTurn(
+                rawInput, hasImage || hasPreSaved, hasAudio, forceEscalateMainBrain, userDisplayOverride);
+
+        emitUserTurn(app, sessionId, displayTurn, turnAttachments);
 
         new Thread(() -> {
+            final ExecutionGuard.ExecutionContext turnCtx = ExecutionGuard.beginTurn(localOnlyConstraint);
+            ExecutionGuard.bindThreadTurn(turnCtx);
+            try {
             // Stage 0: <1ms 本地快匹配拦截（仅纯文本直达，强制升维时不拦截）
-            if (!hasImage && !hasAudio && !forceEscalateMainBrain) {
+            if ((pinned == null || localOnlyConstraint) && !hasImage && !hasAudio && !forceEscalateMainBrain) {
                 FastNluEngine.FastResult fast = FastNluEngine.tryExecuteLocal(app, text);
                 if (fast.matched) {
+                    String suffix = localOnlyConstraint ? "\n（已按要求仅在手机本地完成，未上传任何内容）" : "";
                     String histNote = (fast.summary != null && fast.badge != null && fast.summary.startsWith(fast.badge))
-                            ? fast.summary
-                            : ("[本地秒执行] " + fast.badge + "：" + fast.summary);
+                            ? (fast.summary + suffix)
+                            : ("[本地秒执行] " + fast.badge + "：" + fast.summary + suffix);
                     appendTextPairToHistory(text, histNote);
                     HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                     OverlayHudManager.updateStatus(app, fast.badge, fast.summary);
                     emitFastReflexHit(app, sessionId, fast);
+                    if (localOnlyConstraint) {
+                        emitSystemNote(app, sessionId, "已按要求仅在手机本地完成，未上传任何内容。");
+                    }
                     HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                     maybeSpeakAndScheduleContinuousTurn(app, fast.summary, fromVoiceWake, false);
                     return;
                 }
+            }
+
+            // Stage 0.5: 路由层隐私硬锁（localOnly == true 时物理阻断一切云端模型与电脑远端发送）
+            if (localOnlyConstraint) {
+                if (hasImage) {
+                    emitSystemNote(app, sessionId, "已按要求留在本机处理：正在离线识别图片文字，原图不会上传。");
+                    LocalOcrEngine.OcrResult ocr = LocalOcrEngine.recognizeJpegBase64Sync(
+                            app, imageJpegB64, 0, 0, LocalOcrEngine.COLD_START_TIMEOUT_MS);
+                    String ocrReply = (ocr != null && ocr.hasReadableText())
+                            ? ("离线识别结果（原图仅留在本机，未上传）：\n\n" + ocr.compactText)
+                            : "已在手机本地完成识别，但图片中没有检出清晰文字（原图未上传）。";
+                    emitAssistantMessage(app, sessionId, ocrReply, "本机离线识字");
+                    HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                    return;
+                }
+                String localBoundaryMsg = "已按你的要求阻止上传，本次内容没有发往任何云端模型或远端电脑。\n"
+                        + "当前在手机完全离线、零上传的前提下可直接完成：离线提取图片文字、记录/查看本地备忘、打开已缓存文件。\n"
+                        + "如果这条内容允许交由已选助手在线处理，去掉「别传到网上 / 仅本机」限制再发一次即可。";
+                emitSystemNote(app, sessionId, localBoundaryMsg);
+                HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                UiSink sLocalDone = activeSink;
+                if (sLocalDone != null) sLocalDone.onBusyStateChanged(false);
+                return;
             }
 
             // Stage 1: 根据 exo_route_mode / 电脑在线信号 / 无本地 API Key / 主动升维，优先走外骨骼引擎原生多宿主对话（USB > LAN > 远程加密直连），兼容旧工作台
@@ -1417,11 +1869,20 @@ public class CommandCoordinator {
             final boolean hasConfiguredDesktop = hasEngineHost || hasExoPair;
             UiSink routeSink = activeSink;
             final boolean hasActiveDesktopSignal = !stealthActive && (
-                    ExoRemoteClient.isUsbDirectDetected()
+                    ExoStreamHub.isStreamConnected()
+                    || ExoRemoteClient.isUsbDirectDetected()
                     || (activeEngineHost != null
                             && !ExoHostProfileStore.CHANNEL_OFFLINE.equals(activeEngineHost.lastActiveChannel))
                     || (routeSink != null && routeSink.isDesktopOnlineCachedForRouting()));
-            final boolean shouldRouteExo = shouldTryDesktopRoute(
+            if (pinned != null && (!hasEngineHost || !pinned.matches(activeEngineHost.hostId, activeEngineHost.selectedAgentHostId)
+                    || !exoEnabled || bypassExoForThisTurn || forceEscalateMainBrain || "local_only".equals(routeMode))) {
+                emitSystemNote(app, sessionId, "当前无法按所选电脑对话发送，未转给其他助手。请从顶部重新选择目标。");
+                HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                UiSink sPinDone = activeSink;
+                if (sPinDone != null) sPinDone.onBusyStateChanged(false);
+                return;
+            }
+            final boolean shouldRouteExo = pinned != null || shouldTryDesktopRoute(
                     bypassExoForThisTurn,
                     stealthActive,
                     exoEnabled,
@@ -1435,13 +1896,121 @@ public class CommandCoordinator {
             ExoRemoteClient.DelegateResult failedDr = null;
 
             if (shouldRouteExo && exoEnabled && hasConfiguredDesktop) {
-                String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
+                String exoPrompt = buildExoPromptWithAttachments(app, effectiveText, imageJpegB64, audioWavBytes);
                 String sessionTitle = resolveSessionTitleForDesktop(app, sessionId, text);
                 boolean skipLegacyStage1B = false;
 
+                // Stage 1A-Stream: 优先走阶段二全双工 E2EE 实时流（session.send -> session.delta 实时流式气泡 -> session.send_ack）
+                if (hasEngineHost && !forceEscalateMainBrain && ExoStreamHub.connectedToComputer(activeEngineHost.hostId)) {
+                    String targetAgentId = pinned != null ? pinned.hostId : activeEngineHost.selectedAgentHostId;
+                    String targetAgentName = activeEngineHost.selectedAgentHostName;
+                    String streamActorTag = formatDesktopEngineActorTag(
+                            activeEngineHost.hostName, targetAgentName, true);
+                    UiSink sStreamProg = activeSink;
+                    if (sStreamProg != null) {
+                        sStreamProg.onEngineProgressState(true, targetAgentName,
+                                "正在经全双工实时流发往 " + targetAgentName,
+                                "目标主机：" + activeEngineHost.hostName + " · 端到端加密实时流");
+                    }
+                    ExoNotificationSync.showTaskProgress(
+                            app,
+                            "engine_chat",
+                            "正在由 " + targetAgentName + " 实时处理",
+                            "目标主机：" + activeEngineHost.hostName,
+                            0,
+                            0,
+                            true);
+                    JSONArray streamAttachments = hasImage
+                            ? ExoStreamHub.buildImageAttachmentsJson(imageJpegB64)
+                            : null;
+                    String streamText = hasAudio ? exoPrompt : effectiveText;
+                    String inputMode = (fromVoiceWake || hasAudio) ? "voice" : "text";
+                    // Snapshot the chosen destination once per turn. Never reuse a previewed session.
+                    String targetSid = pinned != null ? pinned.sessionId : "";
+                    String targetWs = pinned != null ? pinned.workspaceDir : "";
+                    ExoStreamHub.StreamSendResult sr = ExoStreamHub.sendToComputer(
+                            activeEngineHost.hostId,
+                            targetAgentId,
+                            targetSid,
+                            targetWs,
+                            streamText,
+                            inputMode,
+                            streamAttachments,
+                            streamActorTag,
+                            ExoStreamHub.DEFAULT_SEND_TIMEOUT_MS);
+                    if (sr.sentOverStream) {
+                        UiSink sDoneStream = activeSink;
+                        if (sDoneStream != null) sDoneStream.onEngineProgressState(false, "", "", "");
+                        if (sr.ok) {
+                            String ch = ExoStreamHub.getActiveChannel();
+                            if (sDoneStream != null && !ch.isEmpty()) {
+                                sDoneStream.onEngineChannelUsed(ch, true);
+                            }
+                            if (sr.receipt != null && sr.receipt.queued) {
+                                ExoNotificationSync.cancelTaskProgress(app, "engine_chat");
+                                // The live bubble displays the receipt. Persist a system note, never a completed AI reply.
+                                HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_SYSTEM,
+                                        "投递回执", sr.reply, true, null);
+                                HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                                return;
+                            }
+                            String replyText = !sr.reply.isEmpty() ? sr.reply : "已收到电脑端实时响应。";
+                            ExoNotificationSync.completeTaskProgress(
+                                    app,
+                                    "engine_chat",
+                                    !MainActivity.isChatForegroundVisible(),
+                                    streamActorTag + " 已完成",
+                                    replyText);
+                            appendTextPairToHistory(exoPrompt, replyText);
+                            HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
+                            OverlayHudManager.updateStatus(app, streamActorTag,
+                                    replyText.length() > 100 ? replyText.substring(0, 100) + "…" : replyText);
+                            // 仅在流式未通过实时气泡渲染时追加到时间线，避免同一轮出现重复双气泡
+                            if (!sr.streamedAnyDelta) {
+                                emitAssistantMessage(app, sessionId, replyText, streamActorTag);
+                            } else {
+                                HarnessSessionStore.appendTimelineEvent(
+                                        app, sessionId, HarnessSessionStore.TYPE_ASSISTANT,
+                                        streamActorTag, replyText, true, null);
+                            }
+                            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                            maybeSpeakAndScheduleContinuousTurn(app, replyText, fromVoiceWake, false);
+                            return;
+                        }
+                        ExoNotificationSync.cancelTaskProgress(app, "engine_chat");
+                        if (sr.outcomeUnknown) {
+                            String unknownNotice = !sr.reply.isEmpty()
+                                    ? "连接在中途短暂波动，已保留上方实时收到的内容；为避免重复执行未自动重发，请稍候或核对电脑端状态。"
+                                    : "指令已通过实时流发往电脑，但等待结束回执超时；为避免重复执行已停止自动重发，请核对电脑端状态。";
+                            if (!sr.reply.isEmpty()) {
+                                appendTextPairToHistory(exoPrompt, sr.reply);
+                                HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
+                                HarnessSessionStore.appendTimelineEvent(
+                                        app, sessionId, HarnessSessionStore.TYPE_ASSISTANT,
+                                        streamActorTag, sr.reply, true, null);
+                            }
+                            OverlayHudManager.updateStatus(app, "实时流等待超时", "未自动重发以防重复执行");
+                            emitSystemNote(app, sessionId, unknownNotice);
+                            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                            if (sDoneStream != null) sDoneStream.onBusyStateChanged(false);
+                            return;
+                        }
+                        // 明确收到服务端 send_ack ok=false（非链路中断），直接诚实呈报原因不盲重发
+                        String streamErrMsg = !sr.error.isEmpty()
+                                ? ("电脑实时流返回异常：" + sr.error)
+                                : "电脑实时流处理未完成，请稍后重试。";
+                        OverlayHudManager.updateStatus(app, "电脑实时流未完成", streamErrMsg);
+                        emitSystemNote(app, sessionId, streamErrMsg);
+                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                        if (sDoneStream != null) sDoneStream.onBusyStateChanged(false);
+                        return;
+                    }
+                    // 若发送前 WS 刚好断开（sentOverStream == false），无缝无副作用跌落到下方 HTTP 通道！
+                }
+
                 // Stage 1A: 优先走引擎级原生多宿主接口 POST /api/exoskeleton/mobile/chat（USB/LAN/REMOTE E2EE 全自动）
                 if (hasEngineHost && !forceEscalateMainBrain) {
-                    String targetAgentId = activeEngineHost.selectedAgentHostId;
+                    String targetAgentId = pinned != null ? pinned.hostId : activeEngineHost.selectedAgentHostId;
                     String targetAgentName = activeEngineHost.selectedAgentHostName;
                     UiSink sProg = activeSink;
                     if (sProg != null) {
@@ -1458,7 +2027,8 @@ public class CommandCoordinator {
                             0,
                             true);
                     ExoRemoteClient.EngineChatResult ecr = ExoRemoteClient.sendEngineChat(
-                            app, activeEngineHost, targetAgentId, exoPrompt);
+                            app, activeEngineHost, targetAgentId, pinned != null ? pinned.sessionId : "",
+                            pinned != null ? pinned.workspaceDir : "", exoPrompt, UUID.randomUUID().toString());
                     if (ecr.ok) {
                         UiSink sCh = activeSink;
                         if (sCh != null) {
@@ -1469,23 +2039,11 @@ public class CommandCoordinator {
                             UiSink sQ = activeSink;
                             if (sQ != null) sQ.onEngineQuestionsReceived(ecr.questions);
                         }
-                        if (ecr.queued && ecr.reply.trim().isEmpty()) {
-                            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
-                            UiSink sQProg = activeSink;
-                            if (sQProg != null) {
-                                sQProg.onEngineProgressState(true, actorTag,
-                                        "已交由 " + actorTag + " 排队处理",
-                                        "完成后将自动在当前对话呈送结果");
-                            }
-                            ExoNotificationSync.showTaskProgress(
-                                    app,
-                                    "engine_chat",
-                                    "已交由 " + actorTag + " 处理",
-                                    "任务排队执行中，完成后自动同步结果",
-                                    0,
-                                    0,
-                                    true);
-                            emitSystemNote(app, sessionId, "已交由 " + actorTag + " 处理，完成后会自动回复到本对话。");
+                        if (ecr.queued) {
+                            if (sCh != null) sCh.onEngineProgressState(false, "", "", "");
+                            ExoNotificationSync.cancelTaskProgress(app, "engine_chat");
+                            emitSystemNote(app, sessionId, ecr.reply.trim().isEmpty() ? "已排队，等待电脑签收。" : ecr.reply);
+                            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                             return;
                         }
                         UiSink sDone = activeSink;
@@ -1514,6 +2072,12 @@ public class CommandCoordinator {
                         String unknownNotice = "指令已发往电脑，但等待回复超时；为避免重复执行已停止自动重发，请先查看电脑端当前状态。";
                         OverlayHudManager.updateStatus(app, "等待回复超时", "未自动重发以防重复执行");
                         emitSystemNote(app, sessionId, unknownNotice);
+                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                        return;
+                    }
+                    if (pinned != null) {
+                        String detail = ecr.error != null && !ecr.error.trim().isEmpty() ? ecr.error.trim() : "电脑没有确认投递";
+                        emitSystemNote(app, sessionId, "所选对话未确认收到。未新建对话，也未转交其他助手。" + detail);
                         HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                         return;
                     }
@@ -1748,7 +2312,8 @@ public class CommandCoordinator {
                 boolean emittedFinalTextAfterLastTool = false;
                 String lastAssistantReply = "";
                 String lastTurnImageB64 = hasImage ? imageJpegB64 : null;
-                while (!emergencyStopRequested && stepGuard++ < maxSteps) {
+                while (!emergencyStopRequested && !turnCtx.isCancelled() && stepGuard++ < maxSteps) {
+                    ExecutionGuard.assertActionPermitted(turnCtx, "agent_step_" + stepGuard);
                     boolean sensitive = ShellMindAccessibilityService.isLastScreenSensitive();
                     String themeJson = ThemeManager.load(app).toJson().toString();
 
@@ -1756,7 +2321,7 @@ public class CommandCoordinator {
                     try {
                         routeResp = AiRouterClient.generateWithFailover(
                                 app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
-                                themeJson, SESSION_HISTORY, sensitive, text, stepGuard);
+                                themeJson, SESSION_HISTORY, sensitive, effectiveText, stepGuard);
                     } catch (AiRouterClient.UnsupportedModalityException ume) {
                         if ("image".equals(ume.modality) && lastTurnImageB64 != null && !lastTurnImageB64.isEmpty()) {
                             android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
@@ -1810,7 +2375,7 @@ public class CommandCoordinator {
                                         app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
                                         themeJson, SESSION_HISTORY, sensitive, cleanVoice, stepGuard);
                             } else {
-                                emitSystemNote(app, sessionId, "当前模型不支持直接听语音，且未配置语音转写模型。亮屏请用输入法语音键，或在抽屉「设置」→「进阶选项」切换支持语音的模型。");
+                                emitSystemNote(app, sessionId, "当前模型不支持直接听语音，且未配置语音转写模型。亮屏请用输入法语音键，或在" + ProductTruthRegistry.PATH_MODEL_KEY + "切换支持语音的模型。");
                                 break;
                             }
                         } else {
@@ -1818,7 +2383,7 @@ public class CommandCoordinator {
                         }
                     }
 
-                    if (emergencyStopRequested) break;
+                    if (emergencyStopRequested || turnCtx.isCancelled()) break;
 
                     if (routeResp.degraded) {
                         emitSystemNote(app, sessionId, "主模型超时或繁忙，已自动切换至备用模型 `" + routeResp.actualModelUsed + "`");
@@ -1876,7 +2441,8 @@ public class CommandCoordinator {
                     List<String> toolVisuals = new ArrayList<>();
                     List<StepLoopGuard.ToolCallOutcome> stepOutcomes = new ArrayList<>(calls.size());
                     for (int cIdx = 0; cIdx < calls.size(); cIdx++) {
-                        if (emergencyStopRequested) break;
+                        if (emergencyStopRequested || turnCtx.isCancelled()) break;
+                        ExecutionGuard.assertActionPermitted(turnCtx, "tool_call_" + cIdx);
                         JSONObject fc = calls.get(cIdx);
                         String callId = fc.optString("id", "call_" + stepGuard + "_" + cIdx);
                         String name = fc.getString("name");
@@ -1983,12 +2549,24 @@ public class CommandCoordinator {
                         emitSystemNote(app, sessionId, "已先暂停本轮连续排查，上方已保留刚才查到的全部工具记录，你可以直接追问继续。");
                     }
                 }
+            } catch (ExecutionGuard.TurnCancelledException cancelledEx) {
+                // 人类接管或急停属于主动停止，不弹报错卡片，也不触发电脑端接力
+                if (!emittedAssistantReply && turnBaseHistoryLen >= 0) {
+                    rollbackSessionHistoryTo(turnBaseHistoryLen);
+                }
+            } catch (ExecutionGuard.LocalOnlyBlockedException localBlockedEx) {
+                if (!emittedAssistantReply && turnBaseHistoryLen >= 0) {
+                    rollbackSessionHistoryTo(turnBaseHistoryLen);
+                }
+                emitSystemNote(app, sessionId, localBlockedEx.getMessage());
             } catch (Throwable e) {
                 if (!emittedAssistantReply && turnBaseHistoryLen >= 0) {
                     rollbackSessionHistoryTo(turnBaseHistoryLen);
                 }
                 boolean canFailoverToExo = !bypassExoForThisTurn
+                        && !localOnlyConstraint
                         && !emergencyStopRequested
+                        && !turnCtx.isCancelled()
                         && exoEnabled
                         && !"local_only".equals(routeMode)
                         && ConfigManager.isExoPaired(app)
@@ -2038,7 +2616,7 @@ public class CommandCoordinator {
                                     + (dr.replyMarkdown != null ? dr.replyMarkdown : "已完成");
                             if (appendAudioHint) {
                                 failoverReply = failoverReply
-                                        + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+                                        + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框用手机键盘自带的语音键直接转文字）";
                             }
                             scrubBinaryInlineDataFromHistory();
                             appendSingleTurnToHistory("model", failoverReply);
@@ -2077,6 +2655,10 @@ public class CommandCoordinator {
                     UiSink s = activeSink;
                     if (s != null) s.onBusyStateChanged(false);
                 }
+            }
+            } finally {
+                ExecutionGuard.unbindThreadTurn();
+                ExecutionGuard.clearTurnIfMatches(turnCtx);
             }
         }).start();
     }
@@ -2301,7 +2883,7 @@ public class CommandCoordinator {
                 JSONObject res = executeShellmindControl(app, args, sink);
                 String out = res.toString();
                 emitToolAudit(app, sessionId, res.optBoolean("ok", false),
-                        "手机端自控 [" + args.optString("action", "") + "]", out);
+                        ProductTruthRegistry.humanizeControlAction(args.optString("action", "")), out);
                 return out;
             }
 
@@ -2364,62 +2946,20 @@ public class CommandCoordinator {
 
             if ("query_ui_tree".equals(name)) {
                 int maxNodes = args.optInt("max_nodes", 50);
-                ShellMindAccessibilityService.SemanticDump dump =
-                        PrivilegeSeedManager.withAccessibilityPulse(app, 850, svc -> svc.dumpSemanticTree(maxNodes));
-                String out = dump.toJson().toString();
-                emitToolAudit(app, sessionId, true, "临时读屏 (" + dump.packageName + ")", out);
+                boolean forceOcr = args.optBoolean("force_ocr", false);
+                UnifiedScreenEngine.ScreenSnapshot snap =
+                        UnifiedScreenEngine.readScreen(app, 0, "", maxNodes, forceOcr);
+                String out = snap.toJson().toString();
+                String title = snap.ocrFallbackUsed
+                        ? ("视觉读屏 [OCR " + snap.getOcrLineCount() + "行] (" + snap.packageName + ")")
+                        : ("临时读屏 (" + snap.packageName + ")");
+                emitToolAudit(app, sessionId, !snap.sensitive, title, out);
                 return out;
             }
 
             if ("ui_action_batch".equals(name)) {
-                String expectedPkg = args.optString("expected_package", "").trim();
                 JSONArray steps = resolveForegroundUiSteps(args);
-                String out = PrivilegeSeedManager.withAccessibilityPulse(app, 1000, svc -> {
-                    StringBuilder log = new StringBuilder();
-                    for (int i = 0; i < steps.length() && !emergencyStopRequested; i++) {
-                        JSONObject st = steps.getJSONObject(i);
-                        String op = st.optString("op", "");
-                        String sensitiveReason = svc.scanSensitiveAcrossAllWindows();
-                        if (sensitiveReason != null) {
-                            log.append("Step ").append(i + 1).append(" 检测到敏感界面（").append(sensitiveReason)
-                                    .append("），已安全停机并交由用户本人操作。\n");
-                            break;
-                        }
-                        if (!expectedPkg.isEmpty()) {
-                            ShellMindAccessibilityService.SemanticDump check = svc.dumpSemanticTree(10);
-                            if (check.sensitive) {
-                                log.append("Step ").append(i + 1).append(" 检测到敏感界面，已安全停机。\n");
-                                break;
-                            }
-                            if (!check.packageName.isEmpty() && !check.packageName.equals(expectedPkg)) {
-                                log.append("Step ").append(i + 1).append(" 窗口跳变为 ").append(check.packageName)
-                                        .append(" (!=").append(expectedPkg).append(")，已中止剩余步骤重新对齐。\n");
-                                break;
-                            }
-                        }
-                        String stepTag = "批处理 " + (i + 1) + "/" + steps.length();
-                        boolean ok = true;
-                        if ("click_text".equals(op)) {
-                            ok = svc.clickNodeByText(st.optString("target"), stepTag);
-                        } else if ("click_xy".equals(op)) {
-                            ok = svc.dispatchTap(st.optInt("x"), st.optInt("y"), null, "坐标点击", stepTag);
-                        } else if ("paste_text".equals(op)) {
-                            String txt = st.optString("target", st.optString("text", ""));
-                            ok = svc.inputTextIntoEditable(txt);
-                            if (!ok) PrivilegeSeedManager.pasteTextZeroFlicker(app, txt);
-                            ok = true;
-                        } else if ("back".equals(op)) {
-                            ok = svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-                        } else if ("home".equals(op)) {
-                            ok = svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
-                        } else if ("wait".equals(op)) {
-                            Thread.sleep(Math.min(3000, Math.max(100, st.optInt("ms", 400))));
-                        }
-                        log.append("Step ").append(i + 1).append(" [").append(op).append("]: ").append(ok ? "OK" : "MISS").append('\n');
-                        Thread.sleep(260);
-                    }
-                    return log.toString();
-                });
+                String out = executeForegroundUiActionBatch(app, args);
                 emitToolAudit(app, sessionId, true, "批量 UI 步进 (" + steps.length() + "步)", out);
                 return out;
             }
@@ -2428,7 +2968,8 @@ public class CommandCoordinator {
                 String role = args.optString("role", OemPrivilegeDiscovery.ROLE_AGENT_GUI);
                 String payload = args.optString("payload_text", "");
                 String out = OemPrivilegeDiscovery.invokeByRole(app, role, payload);
-                boolean okOem = StockAssistantScaffold.isOemInvokeSuccess(out);
+                boolean okOem = StockAssistantScaffold.isOemInvokeSuccess(out)
+                        || isUnifiedOcrJsonSuccess(out);
                 emitToolAudit(app, sessionId, okOem, "OEM 特权调度 [" + role + "]", out);
                 return out;
             }
@@ -2472,14 +3013,19 @@ public class CommandCoordinator {
                     StringBuilder sb = new StringBuilder();
                     sb.append("hub_alive=").append(alive)
                             .append(", mode=").append(PrivilegeExecutor.detectBestMode().name())
-                            .append(", clients=").append(clients.size()).append("\n");
+                            .append(", runtime_requires_wifi=false, runtime_requires_usb=false")
+                            .append(", clients=").append(clients.size()).append("\n")
+                            .append("runtime_truth=")
+                            .append(alive ? ProductTruthRegistry.BG_RUNTIME_TRUTH_READY
+                                    : ProductTruthRegistry.BG_RUNTIME_TRUTH_NOT_READY)
+                            .append("\n");
                     for (ShizukuCompatHub.ClientAppInfo c : clients) {
                         sb.append("- ").append(c.label).append(" (").append(c.packageName)
                                 .append("): allowed=").append(c.allowed).append('\n');
                     }
                     out = sb.toString();
                 }
-                emitToolAudit(app, sessionId, true, "内置权限共享 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, ProductTruthRegistry.humanizeHubAction(act), out);
                 return out;
             }
 
@@ -2642,6 +3188,12 @@ public class CommandCoordinator {
                 String purpose = args.optString("purpose", "执行命令");
                 String cmd = args.optString("command", "");
                 String change = args.optString("expected_change", "无写入改动");
+                boolean mainScreenOn = UnifiedScreenEngine.isMainScreenInteractive(app);
+                if (mainScreenOn && cmd.matches("(?is).*\\binput\\s+(?:-d\\s+\\d+\\s+)?keyevent\\s+(?:--longpress\\s+)?(?:26|224|KEYCODE_POWER|KEYCODE_SLEEP|KEYCODE_WAKEUP)\\b.*")) {
+                    String blocked = "{\"ok\":false,\"mainScreenOn\":true,\"error\":\"主屏当前本就处于亮屏使用状态，已拦截误按电源或唤醒键。请勿将后台副屏节点稀疏或非主屏显示槽位误判为手机息屏。\"}";
+                    emitToolAudit(app, sessionId, false, "拦截误触电源/唤醒键", blocked);
+                    return blocked;
+                }
                 boolean risky = PrivilegeExecutor.isHighRisk(cmd);
                 boolean approved = !risky || (sink != null && sink.requestHighRiskApproval(purpose, cmd, change));
                 String out = approved
@@ -3003,9 +3555,18 @@ public class CommandCoordinator {
                 JSONObject bgObj = new JSONObject();
                 bgObj.put("ready", snap.bgDisplayReady);
                 bgObj.put("privilegeMode", privMode != null ? privMode.name() : "NONE");
+                bgObj.put("runtimeRequiresWifi", false);
+                bgObj.put("runtimeRequiresUsb", false);
+                bgObj.put("runtimeTruth", snap.bgDisplayReady
+                        ? ProductTruthRegistry.BG_RUNTIME_TRUTH_READY
+                        : ProductTruthRegistry.BG_RUNTIME_TRUTH_NOT_READY);
                 bgObj.put("wirelessPairReadySteps", snap.wirelessPairReadyStepsCount());
-                bgObj.put("wirelessPairBlocker", snap.wirelessPairBlocker.name());
-                bgObj.put("reason", snap.bgRelayGate != null ? snap.bgRelayGate.reason : "");
+                bgObj.put("wirelessPairBlocker", snap.bgDisplayReady
+                        ? "NONE_ALREADY_READY"
+                        : snap.wirelessPairBlocker.name());
+                bgObj.put("reason", snap.bgDisplayReady
+                        ? "后台副屏已就绪，拔线或切 4G/5G 均正常运行"
+                        : (snap.bgRelayGate != null ? snap.bgRelayGate.reason : ""));
                 bgObj.put("localOcrFallbackReady", localOcrObj.optBoolean("available", false));
 
                 out.put("ok", true);
@@ -3053,6 +3614,14 @@ public class CommandCoordinator {
                 if (app != null) {
                     if (!requestedHostId.isEmpty()) {
                         target = ExoHostProfileStore.setActiveHost(app, requestedHostId);
+                        if(target==null) {
+                            out.put("ok",false);
+                            out.put("error","selected_host_not_found");
+                            out.put("note","没有找到指定电脑，请重新选择。");
+                            return out;
+                        }
+                        RemoteRelayCommandPoller.ensureSyncedWithHostState(app);
+                        ExoStreamHub.ensureSyncedWithHostState(app);
                     }
                     if (target == null) {
                         target = ExoHostProfileStore.getActiveHost(app);
@@ -3425,7 +3994,7 @@ public class CommandCoordinator {
     }
 
     private static final String DEFAULT_BG_NOT_ACTIVATED_HINT =
-            "后台副屏尚未激活，请从左侧滑开抽屉点底部「设置」→ 展开「进阶选项」→「后台副屏与无线调试」用 6 位码激活";
+            "后台副屏尚未启动，请打开" + ProductTruthRegistry.PATH_BG_DISPLAY + "唤醒或配对";
 
     static BgToolAuditSummary summarizeBgToolAudit(String op, JSONObject bgRes) {
         String safeOp = (op != null && !op.trim().isEmpty()) ? op.trim() : "bg_snapshot";
@@ -3984,7 +4553,7 @@ public class CommandCoordinator {
         }
         if (pending != null && pending.appendAudioNoteIfNeeded) {
             finalReply = finalReply
-                    + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+                    + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框用手机键盘自带的语音键直接转文字）";
         }
 
         persistDesktopTurnToLlmHistory(app, targetSid, pending, finalReply);
@@ -4149,17 +4718,25 @@ public class CommandCoordinator {
     }
 
     private static void postUrgentDesktopNotification(Context app, String key, String title, String detail) {
-        if (app == null) return;
+        postUrgentDesktopNotificationDetailed(app, key, title, detail);
+    }
+
+    static NotificationPostResult postUrgentDesktopNotificationDetailed(
+            Context app, String key, String title, String detail) {
+        if (app == null) return new NotificationPostResult(false, "missing_context");
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 if (app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    return;
+                    return new NotificationPostResult(false, "notification_permission_denied");
                 }
             }
             android.app.NotificationManager nm = (android.app.NotificationManager)
                     app.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
+            if (nm == null) return new NotificationPostResult(false, "notification_service_unavailable");
+            if (android.os.Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
+                return new NotificationPostResult(false, "notifications_disabled_by_system");
+            }
 
             final String channelId = "shellmind_exo_urgent";
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -4203,7 +4780,10 @@ public class CommandCoordinator {
                     .setAutoCancel(true);
 
             nm.notify(urgentNotificationIdFor(key), builder.build());
-        } catch (Throwable ignored) {}
+            return new NotificationPostResult(true, "");
+        } catch (Throwable t) {
+            return new NotificationPostResult(false, "notification_post_error:" + t.getClass().getSimpleName());
+        }
     }
 
     private static void postDesktopReplyNotification(Context app, String requestId, String title, String detail) {
@@ -4437,6 +5017,101 @@ public class CommandCoordinator {
         }
     }
 
+    private static boolean isUnifiedOcrJsonSuccess(String out) {
+        if (out == null || !out.trim().startsWith("{")) return false;
+        try {
+            JSONObject obj = new JSONObject(out);
+            return obj.optBoolean("ok", false) && !obj.optBoolean("sensitive", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 统一前台主屏 UI 批处理执行器：全部步骤收口至 UnifiedScreenEngine（无障碍优先 + 离线 OCR 坐标点击 + Shizuku 触控与 KEYCODE_PASTE 回退）。
+     */
+    static String executeForegroundUiActionBatch(Context app, JSONObject args) throws Exception {
+        JSONObject safeArgs = args != null ? args : new JSONObject();
+        String expectedPkg = safeArgs.optString("expected_package", "").trim();
+        JSONArray steps = resolveForegroundUiSteps(safeArgs);
+        if (steps.length() == 0) {
+            return "未提供有效操作步骤。";
+        }
+        return UnifiedScreenEngine.withOptionalAccessibility(app, 1000, svc -> {
+            StringBuilder log = new StringBuilder();
+            PrivilegeExecutor.Mode mode = null;
+            int[] dims = UnifiedScreenEngine.getDisplaySize(app, 0);
+            int defX = Math.max(100, dims[0] / 2);
+            int lowY = (int) Math.round(dims[1] * 0.75);
+            int highY = (int) Math.round(dims[1] * 0.26);
+
+            for (int i = 0; i < steps.length() && !emergencyStopRequested; i++) {
+                JSONObject rawSt = steps.optJSONObject(i);
+                if (rawSt == null) continue;
+                JSONObject st = BgVirtualDisplayManager.normalizeActionStep(rawSt);
+                String op = st.optString("op", "").trim().toLowerCase(java.util.Locale.ROOT);
+
+                if (svc != null) {
+                    String sensitiveReason = svc.scanSensitiveAcrossAllWindows();
+                    if (sensitiveReason != null && !"back".equals(op)) {
+                        log.append("Step ").append(i + 1).append(" 检测到敏感界面（").append(sensitiveReason)
+                                .append("），已安全停机并交由机主本人操作。\n");
+                        break;
+                    }
+                }
+                if (!expectedPkg.isEmpty()) {
+                    String currentPkg = UnifiedScreenEngine.resolveForegroundPackage(app, 0, svc);
+                    if (!currentPkg.isEmpty() && !currentPkg.equals(expectedPkg)) {
+                        log.append("Step ").append(i + 1).append(" 窗口跳变为 ").append(currentPkg)
+                                .append(" (!=").append(expectedPkg).append(")，已中止剩余步骤重新对齐。\n");
+                        break;
+                    }
+                }
+
+                String stepTag = "批处理 " + (i + 1) + "/" + steps.length();
+                UnifiedScreenEngine.ActionOutcome outcome;
+                if ("click_text".equals(op)) {
+                    String target = st.optString("target", st.optString("text", ""));
+                    outcome = UnifiedScreenEngine.clickText(app, svc, mode, 0, target, stepTag);
+                } else if ("tap_xy".equals(op) || "click_xy".equals(op)) {
+                    int x = st.has("x") ? st.optInt("x", -1) : st.optInt("cx", -1);
+                    int y = st.has("y") ? st.optInt("y", -1) : st.optInt("cy", -1);
+                    outcome = UnifiedScreenEngine.tapXy(app, svc, mode, 0, x, y, "坐标点击", stepTag);
+                } else if ("swipe".equals(op)) {
+                    int x1 = st.optInt("x1", defX);
+                    int y1 = st.optInt("y1", lowY);
+                    int x2 = st.optInt("x2", defX);
+                    int y2 = st.optInt("y2", highY);
+                    int ms = st.optInt("ms", 340);
+                    outcome = UnifiedScreenEngine.swipe(app, svc, mode, 0, x1, y1, x2, y2, ms);
+                } else if ("scroll_down".equals(op) || "scroll_up".equals(op)) {
+                    boolean up = "scroll_up".equals(op);
+                    outcome = UnifiedScreenEngine.scroll(app, svc, mode, 0, up, st.optInt("ms", 350));
+                } else if ("paste_text".equals(op) || "set_text".equals(op) || "input_text".equals(op)) {
+                    String txt = st.optString("text", st.optString("target", ""));
+                    outcome = UnifiedScreenEngine.pasteText(app, svc, mode, 0, txt);
+                } else if ("enter".equals(op) || "back".equals(op) || "home".equals(op)) {
+                    outcome = UnifiedScreenEngine.keyEvent(app, svc, mode, 0, op);
+                } else if ("wait".equals(op)) {
+                    Thread.sleep(Math.min(3000, Math.max(100, st.optInt("ms", 400))));
+                    outcome = UnifiedScreenEngine.ActionOutcome.success("wait");
+                } else {
+                    outcome = UnifiedScreenEngine.ActionOutcome.miss("未知动作: " + op);
+                }
+
+                log.append("Step ").append(i + 1).append(" [").append(op).append("]: ")
+                        .append(outcome.formatStepLog()).append('\n');
+                if (outcome.blocked) {
+                    break;
+                }
+                if (i + 1 < steps.length()) {
+                    Thread.sleep(220);
+                }
+            }
+            return log.toString();
+        });
+    }
+
     static JSONArray resolveForegroundUiSteps(JSONObject args) {
         if (args == null) return new JSONArray();
         JSONArray steps = args.optJSONArray("steps");
@@ -4454,9 +5129,15 @@ public class CommandCoordinator {
             if (!clickText.isEmpty()) {
                 synth.put(new JSONObject().put("op", "click_text").put("target", clickText));
             }
-            String inputText = args.optString("input_text", "").trim();
+            String inputText = args.optString("input_text", args.optString("paste_text", "")).trim();
             if (!inputText.isEmpty()) {
                 synth.put(new JSONObject().put("op", "paste_text").put("text", inputText));
+            }
+            String keyAction = args.optString("key_action", "").trim().toLowerCase(java.util.Locale.ROOT);
+            if ("back".equals(keyAction) || "home".equals(keyAction)
+                    || "enter".equals(keyAction) || "scroll_down".equals(keyAction)
+                    || "scroll_up".equals(keyAction)) {
+                synth.put(new JSONObject().put("op", keyAction));
             }
         } catch (Throwable ignored) {}
         return synth;

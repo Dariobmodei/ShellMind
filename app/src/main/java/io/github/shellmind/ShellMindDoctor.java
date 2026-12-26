@@ -17,7 +17,7 @@ import java.util.List;
  * ShellMind（随身外骨骼）6 缝全链路端到端体检引擎 (ShellMind Doctor)：
  * Seam 1 [overlay-window]   : 无抢焦悬浮窗权限与绘制通道
  * Seam 2 [ime-speech]       : 本机默认输入法语音直通 (默认输入法/系统识别服务) + 合规 RecognitionService
- * Seam 3 [privilege-seed]   : 永久过户火种权限 (WRITE_SECURE_SETTINGS/DUMP/USAGE_STATS) + 脉冲无障碍开合实测
+ * Seam 3 [privilege-seed]   : 本机持久化系统授权 (WRITE_SECURE_SETTINGS/DUMP/USAGE_STATS) + 脉冲无障碍开合实测
  * Seam 4 [stock-assistant]  : 原厂语音助手识别 (动态探测/自学习) + 本机资产卡与硬件开关索引
  * Seam 5 [notif-listener]   : 实时通知感知与免解锁 RemoteInput 回复通道 + 双账本 SQLite FTS5
  * Seam 6 [exo-bridge]       : 桌面端 dsh-exoskeleton 协同通道网络可达性与契约状态
@@ -270,11 +270,13 @@ public class ShellMindDoctor {
             if (exo != null && exo.reachable) {
                 detail = (exo.message != null && !exo.message.trim().isEmpty() && !exo.authorized)
                         ? exo.message
-                        : "待配对：已发现局域网电脑，但尚未完成配对（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
+                        : "待配对：已发现局域网电脑，但尚未完成配对（点顶部连接状态胶囊，或在抽屉「设置 → "
+                                + ProductTruthRegistry.SETTINGS_MY_PC + "」完成配对）";
             } else {
                 detail = (exo != null && exo.message != null && !exo.message.isEmpty())
                         ? exo.message
-                        : "待配对：尚未配对电脑（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
+                        : "待配对：尚未配对电脑（点顶部连接状态胶囊，或在抽屉「设置 → "
+                                + ProductTruthRegistry.SETTINGS_MY_PC + "」完成配对）";
             }
         } else {
             detail = (exo != null && exo.message != null && !exo.message.isEmpty())
@@ -335,8 +337,9 @@ public class ShellMindDoctor {
     }
 
     static String humanizeExoBridgeDetail(String rawDetail) {
+        String pairPathHint = "点顶部连接状态胶囊，或在抽屉「设置 → " + ProductTruthRegistry.SETTINGS_MY_PC + "」完成配对";
         if (rawDetail == null || rawDetail.trim().isEmpty()) {
-            return "尚未配对电脑工作台（点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对）";
+            return "尚未配对电脑工作台（" + pairPathHint + "）";
         }
         String s = rawDetail.trim();
         if (s.contains("在线已连接") || s.contains("(seq=")) {
@@ -351,7 +354,9 @@ public class ShellMindDoctor {
         if (s.contains("未连上电脑工作台") || s.contains("未连上桌面外骨骼") || s.contains("当前仅使用移动网络")) {
             return "暂未连上电脑工作台（请确认电脑和手机在同一 Wi-Fi、手机热点或 USB 连接下）";
         }
-        return s.replace("点顶部「随身助理」或在抽屉「设置」→「连接电脑」", "点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」")
+        return s.replaceAll("点顶部「随身助理」或在抽屉「设置」?\\s*(?:→|->)\\s*「?连接电脑」?",
+                        "点顶部连接状态胶囊，或在抽屉「设置 → " + ProductTruthRegistry.SETTINGS_MY_PC + "」")
+                .replaceAll("设置」?\\s*(?:→|->)\\s*「?连接电脑", "设置 → " + ProductTruthRegistry.SETTINGS_MY_PC)
                 .replace("桌面端 dsh-exoskeleton", "电脑工作台")
                 .replace("dsh-exoskeleton", "电脑工作台")
                 .replace("桌面外骨骼", "电脑工作台")

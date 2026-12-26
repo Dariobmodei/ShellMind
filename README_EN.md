@@ -1,72 +1,82 @@
 # ShellMind
 
-A minimalist Android AI assistant for phones and tablets — no root, no ads, local-first privacy, automatic light/dark themes, and split-screen tablet support. Type or press-and-hold to save pickup codes, toggle phone switches, or silently read apps on a background screen with built-in offline Chinese text recognition. When linked to your PC via USB cable, Wi-Fi, personal hotspot, or end-to-end encrypted 4G/5G direct connection, you can control the AI tools on your computer right inside ShellMind's native mobile interface while sharing one memory across devices.
+A rootless, ad-free Android AI assistant for phones and tablets (with automatic light/dark themes and Huawei tablet split-screen support). It runs standalone on your phone without a computer, and pairs seamlessly with your desktop when you want cross-device collaboration.
 
-[Try Live Web Demo (No Install)](https://weiqiluo-hias.github.io/ShellMind/) ｜ [Download Android App (.apk)](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) ｜ [Beginner Guide (ZH)](./docs/BEGINNER_GUIDE_ZH.md) ｜ [中文版](./README.md)
+[Download Latest Release APK](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) ｜ [Try Live Web Demo (No Install)](https://weiqiluo-hias.github.io/ShellMind/) ｜ [3-Minute Beginner Guide (ZH)](./docs/BEGINNER_GUIDE_ZH.md) ｜ [Companion Desktop App (dsh-exoskeleton)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) ｜ [中文版](./README.md)
 
-New to GitHub? Open **Releases** on the right side of this page (or scroll down on mobile) and download the latest `.apk` file to install. Do not click green `Code -> Download ZIP` — that is source code for developers and cannot be installed on a phone.
-
----
-
-## No Manuals Required — Try the Offline Demo or Ask the Built-in AI
-
-ShellMind opens to a clean single screen: a status pill at the top, your conversation in the middle, and one input bar at the bottom. Before connecting a PC or entering an API key, tap **Try Offline Demo** right on the home screen to explore the full workflow in 30 seconds (isolated in memory, leaving no test data behind), or try saving a pickup code and organizing notes right away. Once linked to a PC or phone model key, the built-in AI greets you and surfaces only the handy feature cards that fit your routine.
+Not sure how to configure it after installing? Just type your question straight into the chat box inside the app — built-in offline guidance walks you through every step even before you add an API key or link a PC. New to GitHub? Use the APK download link above and pick the `.apk` file under **Assets** (do not click green `Code -> Download ZIP`, which is source code and cannot be installed on a phone).
 
 ---
 
-## What ShellMind Can Do on Your Phone
+## What ShellMind Does (v4.3.8)
 
-- **Native mobile interface for your PC — at home or on 4G/5G**  
-  Chat and approve desktop steps in an interface built for one-handed portrait use instead of pinching through tiny desktop web pages. Save multiple computers and switch anytime: USB cable, home Wi-Fi, and phone personal hotspot are discovered automatically, while 4G/5G switches smoothly to end-to-end encrypted direct transport without storing your chats on third-party servers. Tap the top bar to switch dynamically among any AI host or tool connected on that computer.
-- **Live task progress notifications & automatic desktop approval sync**  
-  Step away from your desk without guessing: long-running tasks display a quiet progress bar in your notification shade, and decisions requiring your confirmation pop up as one-tap cards on your phone. If you already approved or dismissed an item on your PC, returning to ShellMind automatically syncs in the background and clears the old card and notification.
-- **Background screen reading with built-in offline Chinese text recognition**  
-  When checking prices or browsing lists on the background screen, ShellMind extracts clean text across pages without interrupting what you are doing. For image-heavy or canvas screens, a bundled, free offline Chinese text recognizer reads text and coordinates directly on-device (works offline without Google Play Services) instead of uploading large screenshots. Login, CAPTCHA, and payment screens always pause and hand control back to you.
-- **Two-tier stealth protection for banking and games**  
-  Tier 1 requires zero extra permissions: tap **Instant Stealth** in Settings or the Quick Settings tile anytime to pause accessibility and debugging states cleanly. Tier 2 is opt-in via Android Usage Access and automatically activates stealth when banking, payment, or game apps enter the foreground, restoring when you leave.
-- **Offline pickup codes, phone controls & system Share Sheet**  
-  Say "save pickup code: Station 4-2-1088" offline to store it in Temporary Notes and ask "what is my pickup code?" anytime for instant offline recall. Brightness, flashlight, mute, and Do Not Disturb apply locally with undo. Share text or images from any app straight to ShellMind to file notes offline or send directly to your PC.
-- **Transparent shared memory & verified in-app updates**  
-  When linked with [dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) on your PC, replies cite the exact memories they referenced — tap to view the note or mark it **Outdated** in one tap. For future releases, open **Settings -> About & Updates** to check new versions, verify file integrity automatically, and upgrade in place without losing chats or settings.
+ShellMind uses a clean 4-tab bottom navigation: **Assistant** (`助理`), **Rooms & Chats** (`群聊`), **Toolbox** (`百宝箱`), and **Me** (`我的`).
+
+### 1. Rootless Standalone Mobile AI Brain (Works Without a PC)
+
+- **Bring your own model key, encrypted on device**: Open **Me** -> **Settings** -> **Standalone Model & Key** (`手机独立模型与密钥`) to connect DeepSeek, Gemini, Doubao, SiliconFlow, Qwen, OpenRouter, or any OpenAI-compatible provider. Keys are verified via a free read-only probe before saving, stored encrypted in Android Keystore (excluded from cloud backups), and removable anytime.
+- **Multimodal chat with images, PDFs, voice & full-screen zoom**: Tap `+` to take a photo for OCR/analysis, pick images from your gallery, or attach PDFs/files. Bubbles show crisp rounded thumbnails with pinch-to-zoom full-screen preview; voice input works with hold-to-talk or continuous voice mode. Offline pickup codes, text cleanup, on-device Chinese OCR, and quick phone controls work even with zero network.
+- **Personal memory & strict privacy controls**: Say "do not upload" or "local only" to enforce a physical outbound block (images automatically fall back to offline on-device OCR). Say "stop" or "my turn" anytime to halt an ongoing action immediately.
+
+### 2. Hidden Background Screen + Unified Visual OCR Clicking
+
+- **Runs off-screen and keeps working unplugged on 4G/5G**: After enabling **Background Screen & Wireless Debugging** (`后台副屏与无线调试`), ShellMind can look up prices or browse apps on a background virtual display without stealing your main screen. Once started, the service runs locally on your phone — unplugging USB or switching off Wi-Fi onto 4G/5G continues working normally (a brief Wi-Fi connection for one-tap codeless wakeup, or a quick USB trust, is only needed after a reboot or manual stealth shutdown).
+- **Automatic visual OCR fallback when accessibility is restricted**: On apps, mini-programs, or custom-rendered canvases where accessibility trees return zero nodes, both foreground and background engines fall back to bundled offline OCR to read text and click by exact pixel coordinates.
+- **One-tap & automatic stealth for banking and games**: Under **Privacy & Stealth** (`隐私与隐身`), tap one-tap stealth anytime (or add the Quick Settings tile) to pause helper and debugging states, or enable optional automatic stealth when opening banking, payment, or game apps. Login, CAPTCHA, biometric, and payment screens always pause for you.
+
+### 3. Seamless Desktop Collaboration (Optional Companion Bonus)
+
+Pair with [dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) under **Settings** -> **My Computer** (`我的电脑`) by pasting a pairing link or pairing over USB, Wi-Fi, personal hotspot, or end-to-end encrypted 4G/5G (no third-party server stores your chats):
+
+- **Control native desktop sessions from anywhere**: Jump into native `Antigravity`, `Codex`, and `DSH` conversations in the **Rooms & Chats** tab with real titles, running-first sorting, and timestamps. Attach up to 8 images, PDFs, or text files per message, see sent messages appear in 0 ms with live thinking feedback, and view original images inline.
+- **Project rooms, desktop reports & off-chat formal replies**: Join all-hands or project rooms (`项目群聊`) and tap any member to open their original session without losing your room draft. Leave long tasks running and check formal answers later in **Replies** (`原会话回信`) or follow progress cards in **Desktop Reports** (`电脑汇报`).
+- **Desktop files & shared memory**: Open `+` -> **Desktop Files** (`电脑文件`) to view recent PC images, PDFs (with built-in page viewer), and documents, with the latest 15 files cached offline. Shared memories show clickable source citations on replies so you can verify or mark outdated items anytime.
+
+### 4. Clean Release Experience & Data-Safe Upgrades
+
+- Regular users get clean official release checks with SHA-256 verification under **About & Updates** (`关于与更新`), installing cleanly over the existing app while keeping all chats, keys, notes, and pairings intact.
+- Developer-only encrypted hot-push test builds from a paired PC (with silent overwrite when the background service is running, or smooth fallback to the Android installer) are neatly tucked under **Developer Options** (`开发者选项`, unlocked by tapping the version number 5 times).
 
 ---
 
-## Get Started in 3 Steps
+## Up and Running in 3 Minutes
 
-1. Go to **Releases** on the right and download the latest `.apk` file to install on your Android phone or tablet (including Huawei HarmonyOS tablets). Future upgrades install over the existing app while keeping your chats and memories.
-2. Open the app and tap **Try Offline Demo**, or test saving a pickup code and toggling phone settings immediately.
-3. Connect the way that fits you best:
-   - **Link with your PC (Recommended)**: Start [dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) on your computer, copy the pairing link, then tap the top status pill in ShellMind -> **Paste Pairing Link** to configure USB, LAN, personal hotspot, and 4G encrypted direct access in one step. On the same Wi-Fi or personal hotspot, you can also tap the discovered PC or exchange a 6-digit code.
-   - **Standalone phone mode**: Open the left drawer -> **Settings** -> **Advanced** -> **Standalone Model & Key**. Paste your API key to auto-detect the matching provider endpoint locally (stored only on your phone).
+1. **Install the APK**: Open [Download Latest Release APK](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) and install the latest `.apk` on any Android 8.0+ phone or tablet. Future updates install directly over the existing app without losing data.
+2. **Add a model key to start**: Try offline pickup codes or OCR right away, or open **Me** -> **Standalone Model & Key** (`手机独立模型与密钥`), paste a key from your preferred provider, and verify to start chatting standalone. If you get stuck anywhere, just ask the built-in AI directly.
+3. **Optional extras**: Turn on **Background Screen & Wireless Debugging** (`后台副屏与无线调试`) for off-screen app tasks, or paste a pairing link from [dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) under **My Computer** (`我的电脑`) to connect your PC.
 
 ---
 
-## Guides & Companion Project
+## Links & Docs
 
-- Companion desktop project: [dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) ([Live Web Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/))
-- [Beginner Guide (ZH)](./docs/BEGINNER_GUIDE_ZH.md) · [Full Changelog](./CHANGELOG.md) · [Desktop & Multi-AI Setup](./AI_SETUP.md) · [Architecture Map](./docs/ARCHITECTURE_MAP.md)
+- [3-Minute Beginner Guide (ZH)](./docs/BEGINNER_GUIDE_ZH.md)
+- [Full Changelog](./CHANGELOG.md)
+- [Desktop & MCP AI Setup Guide](./AI_SETUP.md)
+- [Companion Desktop Project: dsh-exoskeleton](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) ([Live Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/))
 
 ---
 
 <details>
-<summary>Developer Architecture, Protocols & Build Guide (Click to Expand)</summary>
+<summary>Developer Architecture, Layout & Build Guide (Click to Expand)</summary>
 
-1. **Five-Tier Transport Routing & End-to-End Encryption (`v4.2.0`)**:
-   - `ConnectionStateEngine` and `ExoRemoteClient` route automatically in priority order: `USB_DIRECT > LAN_WIFI (including Personal Hotspot) > REMOTE_TUNNEL (exo-e2ee-v1) > LOCAL_AI > OFFLINE`. Idempotent `GET` requests fail over across channels, while side-effecting `POST` requests with unknown timeout outcomes never blindly replay.
-   - `ExoE2eeCrypto` implements `AES-256-GCM` with standard `javax.crypto` (12B IV, 128-bit AuthTag, request/response AAD separation, ±5-minute replay window) and `exo://pair?v=1&d=...` deep-link import.
-   - `ExoHostProfileStore` manages multiple PC profiles, dynamically fetches `/api/exoskeleton/mobile/hosts` with zero hardcoded host names, preserves human-readable display names across refreshes, and pairs with UDP `8956` discovery for LAN and phone personal hotspots.
-2. **Background Screen Collection, Offline Chinese OCR & Two-Tier Stealth**:
-   - `LocalOcrEngine` exposes a pluggable `OcrProvider` backed by `com.google.mlkit:text-recognition-chinese:16.0.1` (bundled offline model, Apache-2.0, zero online GMS dependency) integrated into `BgVirtualDisplayManager` (`bg_snapshot` and `bg_scroll_collect`) with coordinate deduplication and strict hardware-level blocks on sensitive banking/payment/password screens.
-   - `AutoStealthGuard` delivers Tier 1 zero-permission manual stealth and Tier 2 `PACKAGE_USAGE_STATS` automatic foreground guarding.
-3. **Self-Control Primitive, Progress Notifications, Offline Demo & Verified Self-Update**:
-   - `CommandCoordinator` provides `StepLoopGuard` (64-step budget + stagnation breaker + graceful final summary) and the declarative `shellmind_control` tool;
-   - `ExoNotificationSync` drives low-intrusion `setProgress` task notifications and automatic cross-device dismissal via `recentlyResolvedApprovals` plus debounced `onResume` background reconciliation;
-   - `AppSelfUpdater` and `UpdateApkProvider` fetch GitHub Releases, verify `SHA256SUMS.txt` byte-for-byte, and hand off to the Android package installer; `OfflineDemoController` runs an in-memory isolated preview.
-4. **Build from Source** (JDK 17, Android SDK 35, Gradle 8.7):
-   ```bash
-   ./gradlew testDebugUnitTest assembleDebug assembleRelease
-   ```
-   See [`docs/ARCHITECTURE_MAP.md`](./docs/ARCHITECTURE_MAP.md) and [`docs/KNOWLEDGE_BASE.md`](./docs/KNOWLEDGE_BASE.md) for detailed module mapping and engineering notes.
+### Architecture Highlights
+- **Five-Tier Auto Routing & Guards**: `ConnectionStateEngine` and `ExoRemoteClient` route in order `USB_DIRECT > LAN_WIFI > REMOTE_TUNNEL (exo-e2ee-v1) > LOCAL_AI > OFFLINE`, with read-only retry and strict anti-replay on side-effect `POST` timeouts.
+- **Keystore & Execution Isolation**: `SecureCredentialStore` stores local keys via Android Keystore AES-256-GCM under `getNoBackupFilesDir()`; `AiBootstrapCoordinator` isolates candidate probes by monotonic `attemptId`; `ExecutionGuard` enforces route-level `localOnly` blocking and immediate human takeover cancellation.
+- **Unified Visual OCR Engine**: `UnifiedScreenEngine` unifies foreground and off-screen virtual display accessibility + offline Chinese `LocalOcrEngine` pixel coordinate clicking with hard payment/password screen blocking.
+- **Multimodal Harness & Split Update Tracks**: `ChatAttachmentMedia`, `RemoteAttachmentStore`, and `RemoteConversationState` handle multimodal persistence and 0 ms optimistic bubble reconciliation. Official releases use `AppSelfUpdater` (SHA-256 + system installer); enabling Developer Options unlocks paired E2EE dual-track updates (`PairedUpdate` + `PairedSilentInstaller`).
+- **Anti-Drift Gate**: `ProductTruthRegistry` and `ProductTruthAntiDriftTest` keep UI anchors, prompts, and docs in sync.
+
+### Repository Layout
+- `app/src/main/java/io/github/shellmind/`: Pure Java Android application source
+- `app/src/test/java/io/github/shellmind/`: JVM unit test & anti-drift suites
+- `docs/ARCHITECTURE_MAP.md`: One-page architecture reference
+- `docs/KNOWLEDGE_BASE.md`: Rootless Android engineering field notes
+- `docs/demo/index.html`: Zero-dependency interactive web demo (GitHub Pages)
+
+### Build from Source (JDK 17, Android SDK 35, Gradle 8.7)
+```bash
+./gradlew testDebugUnitTest assembleDebug assembleRelease
+```
 
 </details>
 

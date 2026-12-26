@@ -705,12 +705,17 @@ public final class ExoE2eeCrypto {
             }
         }
 
-        collectUrlsIntoSet(obj.optJSONArray("lanUrls"), lanSet, false);
-        collectSingleUrlIntoSet(obj.optString("lanUrl", ""), lanSet, false);
-        collectSingleUrlIntoSet(obj.optString("hubUrl", ""), lanSet, false);
-        collectUrlsIntoSet(obj.optJSONArray("remoteUrls"), remoteSet, true);
-        collectSingleUrlIntoSet(obj.optString("remoteUrl", ""), remoteSet, true);
-        collectSingleUrlIntoSet(obj.optString("remoteEngineUrl", ""), remoteSet, true);
+        boolean hasValidE2ee = isValidKeyBase64(e2eeKey) && isValidKeyId(keyId);
+
+        collectUrlsIntoSet(obj.optJSONArray("lanUrls"), lanSet, false, false);
+        collectSingleUrlIntoSet(obj.optString("lanUrl", ""), lanSet, false, false);
+        collectSingleUrlIntoSet(obj.optString("hubUrl", ""), lanSet, false, false);
+        collectUrlsIntoSet(obj.optJSONArray("frpUrls"), remoteSet, true, hasValidE2ee);
+        collectSingleUrlIntoSet(obj.optString("frpUrl", ""), remoteSet, true, hasValidE2ee);
+        collectSingleUrlIntoSet(obj.optString("publicUrl", ""), remoteSet, true, hasValidE2ee);
+        collectUrlsIntoSet(obj.optJSONArray("remoteUrls"), remoteSet, true, hasValidE2ee);
+        collectSingleUrlIntoSet(obj.optString("remoteUrl", ""), remoteSet, true, hasValidE2ee);
+        collectSingleUrlIntoSet(obj.optString("remoteEngineUrl", ""), remoteSet, true, hasValidE2ee);
 
         // 兼容旧版 candidateUrls / hubUrls，自动分桶
         for (String arrayKey : new String[]{"candidateUrls", "hubUrls"}) {
@@ -719,12 +724,12 @@ public final class ExoE2eeCrypto {
             for (int i = 0; i < arr.length(); i++) {
                 String raw = arr.optString(i, "").trim();
                 if (raw.isEmpty()) continue;
-                String safe = sanitizeEngineUrl(raw);
+                String safe = hasValidE2ee ? sanitizeFrpRemoteUrl(raw) : sanitizeEngineUrl(raw);
                 if (safe.isEmpty()) continue;
                 if (ConfigManager.isUsbLoopbackUrl(safe)) {
                     if (usbUrl.isEmpty()) usbUrl = normalizeEngineOriginOrBase(safe);
                 } else {
-                    classifyEngineUrl(safe, lanSet, remoteSet);
+                    classifyEngineUrl(safe, lanSet, remoteSet, hasValidE2ee);
                 }
             }
         }
@@ -809,6 +814,157 @@ public final class ExoE2eeCrypto {
     }
 
     /**
+     * 安全校验并规范化自建公网中转（如阿里云 frp）及常规引擎地址：
+     * - 放行 https:// 任意合法主机；
+     * - 放行 http:// 局域网私网、Tailscale、IPv6 与回环地址；
+     * - 放行公网 frp 转发的 http://<公网IP或域名>:<port>（端口 1..65535）与公网 IPv4 http://<公网IP>；
+     * - 严格拦截 javascript: / file: / content: / data: / intent: / 控制字符等危险地址；
+     * - 注意：所有公网 http:// 地址在发包阶段均受 ExoRemoteClient 硬门禁保护，必须走 exo-e2ee-v1 加密，严禁公网明文！
+     */
+    public static String sanitizeFrpRemoteUrl(String rawUrl) {
+        String baseSafe = sanitizeEngineUrl(rawUrl);
+        if (!baseSafe.isEmpty()) return baseSafe;
+        if (rawUrl == null) return "";
+        String trimmed = trimTrailingPunctuation(rawUrl.trim());
+        if (trimmed.isEmpty() || trimmed.length() > 2048) return "";
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F) return "";
+        }
+        String low = trimmed.toLowerCase(Locale.ROOT);
+        if (low.startsWith("javascript:")
+                || low.startsWith("file:")
+                || low.startsWith("content:")
+                || low.startsWith("data:")
+                || low.startsWith("intent:")
+                || low.startsWith("blob:")
+                || low.startsWith("about:")) {
+            return "";
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            int port = uri.getPort();
+            if (scheme == null || host == null || host.trim().isEmpty()) return "";
+            if (!"http".equalsIgnoreCase(scheme)) return "";
+            String cleanHost = host.trim();
+            // frp 公网穿透支持：公网 IPv4（带或不带端口）或带显式合法端口的公网域名
+            if (isPublicIpv4Host(cleanHost)) {
+                if (port == -1 || (port >= 1 && port <= 65535)) {
+                    return stripTrailingSlash(trimmed);
+                }
+                return "";
+            }
+            if (port >= 1 && port <= 65535 && cleanHost.contains(".") && !cleanHost.startsWith(".") && !cleanHost.endsWith(".")) {
+                return stripTrailingSlash(trimmed);
+            }
+            return "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * 规范化公网 frp / 远程引擎根地址（剥离末尾 /api/workbench-v2、/api/exoskeleton/v1/e2ee 与末尾斜杠）。
+     */
+    public static String normalizeFrpRemoteOriginOrBase(String rawUrl) {
+        String safe = sanitizeFrpRemoteUrl(rawUrl);
+        if (safe.isEmpty()) return "";
+        String low = safe.toLowerCase(Locale.ROOT);
+        if (low.endsWith("/api/workbench-v2")) {
+            safe = safe.substring(0, safe.length() - "/api/workbench-v2".length());
+        } else if (low.endsWith("/api/exoskeleton/v1/e2ee")) {
+            safe = safe.substring(0, safe.length() - "/api/exoskeleton/v1/e2ee".length());
+        }
+        return stripTrailingSlash(safe);
+    }
+
+    /**
+     * 判断是否为公网 IPv4 主机（排除 RFC1918 私网、回环、链路本地、Tailscale CGNAT 与 0.x/224+ 保留段）。
+     */
+    public static boolean isPublicIpv4Host(String host) {
+        if (host == null) return false;
+        String h = host.trim();
+        String[] parts = h.split("\\.", -1);
+        if (parts.length != 4) return false;
+        int[] nums = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (parts[i].isEmpty() || parts[i].length() > 3) return false;
+            for (int j = 0; j < parts[i].length(); j++) {
+                char c = parts[i].charAt(j);
+                if (c < '0' || c > '9') return false;
+            }
+            try {
+                nums[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+            if (nums[i] < 0 || nums[i] > 255) return false;
+        }
+        int a = nums[0];
+        int b = nums[1];
+        if (a == 0 || a == 10 || a == 127 || a >= 224) return false;
+        if (a == 169 && b == 254) return false;
+        if (a == 172 && b >= 16 && b <= 31) return false;
+        if (a == 192 && b == 168) return false;
+        if (a == 100 && b >= 64 && b <= 127) return false;
+        return true;
+    }
+
+    /**
+     * 判断某个 URL 是否为公网 http:// 明文外层地址（非局域网、非 Tailscale、非回环）。
+     * 该类地址严禁在无 E2EE 密钥时发送任何明文业务请求，必须强制经 exo-e2ee-v1 加密通道。
+     */
+    public static boolean isPublicPlainHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null || host.trim().isEmpty()) return false;
+            if (!"http".equalsIgnoreCase(scheme)) return false;
+            return !ExoRemoteClient.isLocalOrVirtualLanHost(host)
+                    && !ConfigManager.isUsbLoopbackUrl(rawUrl);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 判断某个 URL 是否为公网 frp 穿透地址（公网 IP+端口、显式端口公网 HTTP、或主机名含 frp/aliyun 提示）。
+     */
+    public static boolean isFrpPublicEndpoint(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null || host.trim().isEmpty()) return false;
+            String lowHost = host.trim().toLowerCase(Locale.ROOT);
+            if (ExoRemoteClient.isLocalOrVirtualLanHost(lowHost)
+                    || ConfigManager.isUsbLoopbackUrl(rawUrl)) {
+                return false;
+            }
+            if ("http".equalsIgnoreCase(scheme)) {
+                return true;
+            }
+            if ("https".equalsIgnoreCase(scheme)) {
+                if (isPublicIpv4Host(lowHost)) return true;
+                if (lowHost.contains("frp") || lowHost.contains("relay") || lowHost.contains("aliyun")
+                        || lowHost.contains("ecs")) {
+                    return true;
+                }
+                int port = uri.getPort();
+                if (port > 0 && port != 443) return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * 提取规范化引擎根地址（去掉末尾 `/api/workbench-v2` 与末尾斜杠，保留自定义子路径前缀）。
      */
     public static String normalizeEngineOriginOrBase(String rawUrl) {
@@ -839,7 +995,18 @@ public final class ExoE2eeCrypto {
     }
 
     private static void classifyEngineUrl(String rawUrl, java.util.Collection<String> lanOut, java.util.Collection<String> remoteOut) {
-        String norm = normalizeEngineOriginOrBase(rawUrl);
+        classifyEngineUrl(rawUrl, lanOut, remoteOut, false);
+    }
+
+    private static void classifyEngineUrl(
+            String rawUrl,
+            java.util.Collection<String> lanOut,
+            java.util.Collection<String> remoteOut,
+            boolean allowPublicFrpHttp
+    ) {
+        String norm = allowPublicFrpHttp
+                ? normalizeFrpRemoteOriginOrBase(rawUrl)
+                : normalizeEngineOriginOrBase(rawUrl);
         if (norm.isEmpty() || ConfigManager.isUsbLoopbackUrl(norm)) return;
         String host = ExoRemoteClient.extractHostFromUrlOrHost(norm);
         if (ExoRemoteClient.isRfc1918PrivateLanHost(host)) {
@@ -849,19 +1016,20 @@ public final class ExoE2eeCrypto {
         }
     }
 
-    private static void collectUrlsIntoSet(JSONArray arr, Set<String> out, boolean isRemote) {
+    private static void collectUrlsIntoSet(JSONArray arr, Set<String> out, boolean isRemote, boolean allowPublicFrpHttp) {
         if (arr == null) return;
         for (int i = 0; i < arr.length(); i++) {
-            collectSingleUrlIntoSet(arr.optString(i, ""), out, isRemote);
+            collectSingleUrlIntoSet(arr.optString(i, ""), out, isRemote, allowPublicFrpHttp);
         }
     }
 
-    private static void collectSingleUrlIntoSet(String raw, Set<String> out, boolean isRemote) {
+    private static void collectSingleUrlIntoSet(String raw, Set<String> out, boolean isRemote, boolean allowPublicFrpHttp) {
         if (raw == null || raw.trim().isEmpty()) return;
-        String norm = normalizeEngineOriginOrBase(raw);
+        String norm = (isRemote && allowPublicFrpHttp)
+                ? normalizeFrpRemoteOriginOrBase(raw)
+                : normalizeEngineOriginOrBase(raw);
         if (norm.isEmpty()) return;
-        if (!isRemote && ConfigManager.isUsbLoopbackUrl(norm)) return;
-        if (isRemote && ConfigManager.isUsbLoopbackUrl(norm)) return;
+        if (ConfigManager.isUsbLoopbackUrl(norm)) return;
         out.add(norm);
     }
 

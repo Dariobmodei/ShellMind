@@ -14,9 +14,7 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Proxy;
-import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +26,6 @@ import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.Calendar;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -188,6 +185,8 @@ public class ShellMindV42FixAuditTest {
         assertTrue(PrivilegeExecutor.isRiskyShellCommand("sm format public:179,1"));
         assertTrue(PrivilegeExecutor.isRiskyShellCommand("echo ok; reboot"));
         assertTrue(PrivilegeExecutor.isHighRisk("pm uninstall com.example.app"));
+        assertTrue(PrivilegeExecutor.isHighRisk("am force-stop com.tencent.mm"));
+        assertTrue(PrivilegeExecutor.isHighRisk("settings put system screen_off_timeout 1800000"));
 
         // 普通含 format / recovery / dd / edl 片段的只读查询绝不误伤
         assertFalse(PrivilegeExecutor.isRiskyShellCommand("stat --format=%s /sdcard/Download/demo.txt"));
@@ -310,17 +309,16 @@ public class ShellMindV42FixAuditTest {
         assertFalse("showSettingsDialog must NOT touch pairConnectDialogShouldReopenOnResume",
                 settingsBody.contains("pairConnectDialogShouldReopenOnResume"));
 
-        int pairStart = mainSrc.indexOf("private void showPairConnectDialog()");
+        String pairCtrlSrc = readMainJava("PairConnectDialogController.java");
+        int pairStart = pairCtrlSrc.indexOf("void showPairConnectDialog()");
         assertTrue(pairStart > 0);
-        int pairEnd = mainSrc.indexOf("private void buildPlusSheet()", pairStart);
-        assertTrue(pairEnd > pairStart);
-        String pairBody = mainSrc.substring(pairStart, pairEnd);
+        String pairBody = pairCtrlSrc.substring(pairStart);
         assertTrue("showPairConnectDialog must still manage activePairConnectDialogRef",
                 pairBody.contains("activePairConnectDialogRef = new java.lang.ref.WeakReference<>(dlgRef[0]);"));
 
-        int refreshStart = mainSrc.indexOf("private void refreshPairConnectDialogIfNeeded(");
-        int refreshEnd = mainSrc.indexOf("private void showPairConnectDialog()", refreshStart);
-        String refreshBody = mainSrc.substring(refreshStart, refreshEnd);
+        int refreshStart = pairCtrlSrc.indexOf("void refreshPairConnectDialogIfNeeded(");
+        int refreshEnd = pairCtrlSrc.indexOf("void showPairConnectDialog()", refreshStart);
+        String refreshBody = pairCtrlSrc.substring(refreshStart, refreshEnd);
         assertTrue(refreshBody.contains("activePairConnectDialogRef"));
         assertFalse("refreshPairConnectDialogIfNeeded must NOT touch activeSettingsDialogRef",
                 refreshBody.contains("activeSettingsDialogRef"));
@@ -351,12 +349,12 @@ public class ShellMindV42FixAuditTest {
             // FastNluEngine 语音指令「开启隐身模式」与「退出隐身模式」统一走 AutoStealthGuard
             FastNluEngine.FastResult voiceOn = FastNluEngine.tryExecuteLocal(ctx, "开启隐身模式");
             assertTrue(voiceOn.matched);
-            assertEquals("已进入防检测隐身模式", voiceOn.badge);
+            assertEquals("已进入隐私隐身模式", voiceOn.badge);
             assertTrue(AutoStealthGuard.isTrueStealthActive(ctx));
 
             FastNluEngine.FastResult voiceOff = FastNluEngine.tryExecuteLocal(ctx, "退出隐身模式");
             assertTrue(voiceOff.matched);
-            assertEquals("已退出防检测隐身模式", voiceOff.badge);
+            assertEquals("已退出隐私隐身模式", voiceOff.badge);
             assertFalse(AutoStealthGuard.isTrueStealthActive(ctx));
         } finally {
             deleteRecursively(tmpDir);
@@ -387,9 +385,10 @@ public class ShellMindV42FixAuditTest {
         final AtomicReference<String> observedProposeContent = new AtomicReference<>("");
         final AtomicInteger e2eeHitCount = new AtomicInteger(0);
 
-        String nonLoopbackIp = findNonLoopbackIpv4();
+        String fixtureHost = "shellmind-fixture.internal";
+        assertTrue("JVM fixture must stay on this machine", java.net.InetAddress.getByName(fixtureHost).isLoopbackAddress());
         File tmpDir = Files.createTempDirectory("sm_v42_mem_e2ee").toFile();
-        try (ServerSocket ss = new ServerSocket(0)) {
+        try (ServerSocket ss = new ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))) {
             final int port = ss.getLocalPort();
             Thread server = new Thread(() -> {
                 while (!ss.isClosed()) {
@@ -495,30 +494,12 @@ public class ShellMindV42FixAuditTest {
             assertFalse(ExoHostProfileStore.hasAnyConfiguredHost(ctx));
             assertFalse(ExoRemoteClient.canSyncDesktopMemory(ctx));
 
-            boolean testedE2ee = nonLoopbackIp != null && !nonLoopbackIp.isEmpty();
-            ExoHostProfileStore.HostProfile host = testedE2ee
-                    ? new ExoHostProfileStore.HostProfile(
-                            "remote-e2ee-host",
-                            "实验室主机",
-                            "",
-                            Collections.emptyList(),
-                            Collections.singletonList("http://" + nonLoopbackIp + ":" + port),
-                            "", // 故意不放旧 token，使 ConfigManager.isExoPaired(ctx) == false
-                            keyB64,
-                            keyId,
-                            ExoHostProfileStore.DEFAULT_AGENT_HOST_ID)
-                    : new ExoHostProfileStore.HostProfile(
-                            "usb-only-host",
-                            "实验室主机",
-                            "http://127.0.0.1:" + port,
-                            Collections.emptyList(),
-                            Collections.emptyList(),
-                            "",
-                            "",
-                            "",
-                            ExoHostProfileStore.DEFAULT_AGENT_HOST_ID);
+            ExoHostProfileStore.HostProfile host = new ExoHostProfileStore.HostProfile(
+                    "remote-e2ee-host", "实验室主机", "", Collections.emptyList(),
+                    Collections.singletonList("http://" + fixtureHost + ":" + port),
+                    "", keyB64, keyId, ExoHostProfileStore.DEFAULT_AGENT_HOST_ID);
             ExoHostProfileStore.upsertHost(ctx, host, true);
-            if (testedE2ee) {
+            {
                 assertTrue("Test host must have valid E2EE key+keyId", host.hasE2ee());
             }
 
@@ -540,10 +521,10 @@ public class ShellMindV42FixAuditTest {
             assertEquals("Expected 1 card, got: " + fetchRes.cards.size() + " msg=" + fetchRes.message,
                     1, fetchRes.cards.size());
             String cardText = fetchRes.cards.get(0).text;
-            assertTrue("Unexpected card text=[" + cardText + "] testedE2ee=" + testedE2ee
-                            + " ip=" + nonLoopbackIp + " e2eeHits=" + e2eeHitCount.get()
+            assertTrue("Unexpected card text=[" + cardText + "] (E2EE)"
+                            + " ip=" + fixtureHost + " e2eeHits=" + e2eeHitCount.get()
                             + " paths=" + observedMethodAndPath,
-                    cardText.contains(testedE2ee ? "远程 E2EE 同步来的记忆卡" : "USB 引擎记忆卡"));
+                    cardText.contains("远程 E2EE 同步来的记忆卡"));
 
             // 2) 上报偏好记忆到电脑（走 requestEngineJson / 4G E2EE）
             ExoRemoteClient.MemoryProposeResult propRes = ExoRemoteClient.proposeMemoryCardToDesktop(
@@ -555,7 +536,7 @@ public class ShellMindV42FixAuditTest {
 
             assertTrue(observedMethodAndPath.contains("GET /api/exoskeleton/memory/cards"));
             assertTrue(observedMethodAndPath.contains("POST /api/exoskeleton/memory/propose"));
-            if (testedE2ee) {
+            {
                 assertEquals("Both fetch and propose must travel through /api/exoskeleton/v1/e2ee",
                         2, e2eeHitCount.get());
             }
@@ -591,12 +572,13 @@ public class ShellMindV42FixAuditTest {
         // 再次回调（如 binderReceived + pairSuccess 双重触发）绝不重复执行
         assertEquals("", MainActivity.consumePendingBgRetryPrompt(pending, true, false));
 
-        // 源码接线检查：引导卡记录、先不用/新会话清空、唤醒回调续跑
+        // 源码接线检查：引导卡记录、先不用/新会话清空、唤醒回调续跑（含 WirelessPairingWizardDialog）
         String mainSrc = readMainJava("MainActivity.java");
+        String wizardSrc = readMainJava("WirelessPairingWizardDialog.java");
         assertTrue(mainSrc.contains("pendingBgRetryPrompt.set(retryPrompt.trim());"));
         assertTrue(mainSrc.contains("后台副屏已就绪，正在自动续跑刚才的任务"));
         assertTrue(mainSrc.contains("maybeResumePendingBgRetryTaskIfReady(false);"));
-        assertTrue(mainSrc.contains("maybeResumePendingBgRetryTaskIfReady(true);"));
+        assertTrue(wizardSrc.contains("maybeResumePendingBgRetryTaskIfReady(true)"));
     }
 
     // 12. 修复 5：统一 /doctor、全角 ／doctor、悬浮窗命令与桌面快捷方式 open_doctor 到新版设备状态体检弹窗
@@ -680,7 +662,7 @@ public class ShellMindV42FixAuditTest {
                 assertFalse(AutoStealthGuard.isTrueStealthActive(ctx));
                 FastNluEngine.FastResult onRes = FastNluEngine.tryExecuteLocal(ctx, enterPhrase);
                 assertTrue("Enter phrase must match offline: " + enterPhrase, onRes.matched);
-                assertEquals("已进入防检测隐身模式", onRes.badge);
+                assertEquals("已进入隐私隐身模式", onRes.badge);
                 assertTrue("Must enter level-1 stealth for: " + enterPhrase, AutoStealthGuard.isTrueStealthActive(ctx));
             }
             for (String exitPhrase : java.util.Arrays.asList("退出隐身", "关闭隐身", "恢复开发者", "取消隐身")) {
@@ -688,7 +670,7 @@ public class ShellMindV42FixAuditTest {
                 assertTrue(AutoStealthGuard.isTrueStealthActive(ctx));
                 FastNluEngine.FastResult offRes = FastNluEngine.tryExecuteLocal(ctx, exitPhrase);
                 assertTrue("Exit phrase must match offline: " + exitPhrase, offRes.matched);
-                assertEquals("已退出防检测隐身模式", offRes.badge);
+                assertEquals("已退出隐私隐身模式", offRes.badge);
                 assertFalse("Must exit level-1 stealth for: " + exitPhrase, AutoStealthGuard.isTrueStealthActive(ctx));
             }
             // 不误劫持场景卡片与疑问句
@@ -779,7 +761,7 @@ public class ShellMindV42FixAuditTest {
         // 3) 体检第 6 项更新文案 + 去 (RECORD_AUDIO) 常量
         String doctorDetail = ShellMindDoctor.humanizeExoBridgeDetail("");
         assertTrue("Doctor seam-6 must use updated capsule copy",
-                doctorDetail.contains("点顶部连接状态胶囊，或在抽屉「设置 → 连接电脑」完成配对"));
+                doctorDetail.contains("点顶部连接状态胶囊，或在抽屉「设置 → " + ProductTruthRegistry.SETTINGS_MY_PC + "」完成配对"));
         assertFalse("Doctor seam-6 must not use outdated 随身助理 prompt",
                 doctorDetail.contains("点顶部「随身助理」"));
 
@@ -952,26 +934,6 @@ public class ShellMindV42FixAuditTest {
         return new String(Files.readAllBytes(direct.toPath()), StandardCharsets.UTF_8);
     }
 
-    private static String findNonLoopbackIpv4() {
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
-                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
-                        String ip = addr.getHostAddress();
-                        if (ip != null && !ip.startsWith("127.") && !ip.startsWith("169.254.")) {
-                            return ip;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return "";
-    }
 
     private static Context createInMemoryContext(File filesDir, Map<String, Object> spStore) {
         SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
@@ -1060,7 +1022,7 @@ public class ShellMindV42FixAuditTest {
         try {
             Context ctx = createInMemoryContext(tmpDir, new ConcurrentHashMap<>());
             int unusedPort;
-            try (ServerSocket ss = new ServerSocket(0)) {
+            try (ServerSocket ss = new ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))) {
                 unusedPort = ss.getLocalPort();
             }
             ExoHostProfileStore.HostProfile host = new ExoHostProfileStore.HostProfile(

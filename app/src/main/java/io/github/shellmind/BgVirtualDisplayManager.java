@@ -56,38 +56,7 @@ public class BgVirtualDisplayManager {
     }
 
     private static boolean isShellInputSuccess(String r) {
-        if (r == null) return false;
-        return !r.contains("失败") && !r.contains("Error")
-                && !r.contains("Exception") && !r.contains("SecurityException");
-    }
-
-    private static boolean pasteTextOnBgDisplayFallback(
-            Context app, PrivilegeExecutor.Mode mode, int displayId, String text
-    ) {
-        if (app == null || text == null) return false;
-        try {
-            final ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null) return false;
-            ClipData oldClip = null;
-            try {
-                if (cm.hasPrimaryClip()) oldClip = cm.getPrimaryClip();
-            } catch (Throwable ignored) {}
-            final ClipData snapshot = oldClip;
-            cm.setPrimaryClip(ClipData.newPlainText("sm_bg_paste", text));
-            String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 279");
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                try {
-                    if (snapshot != null) {
-                        cm.setPrimaryClip(snapshot);
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        cm.clearPrimaryClip();
-                    }
-                } catch (Throwable ignored) {}
-            }, 300);
-            return isShellInputSuccess(r);
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return UnifiedScreenEngine.isShellInputSuccess(r);
     }
 
     private static int ensureBgDisplayWithAutoRevive(Context app, int w, int h, int dpi) {
@@ -764,70 +733,11 @@ public class BgVirtualDisplayManager {
      * 从全量快照节点构建紧凑去重的页面摘要（最多约 45 条有意义的文本/交互项及坐标）。
      */
     static JSONArray buildCompactPageDigest(JSONObject snap) {
-        JSONArray digest = new JSONArray();
-        if (snap == null) return digest;
-        JSONArray nodes = snap.optJSONArray("nodes");
-        if (nodes == null || nodes.length() == 0) return digest;
-
-        Set<String> seen = new LinkedHashSet<>();
-        for (int i = 0; i < nodes.length() && digest.length() < 45; i++) {
-            JSONObject n = nodes.optJSONObject(i);
-            if (n == null) continue;
-            String text = n.optString("text", "").trim();
-            String desc = n.optString("desc", "").trim();
-            String id = n.optString("id", "").trim();
-            boolean click = n.optBoolean("click", false);
-            boolean edit = n.optBoolean("edit", false);
-            int cx = n.optInt("cx", -1);
-            int cy = n.optInt("cy", -1);
-
-            String label = !text.isEmpty() ? text : desc;
-            if (label.isEmpty() && edit) {
-                label = !id.isEmpty() ? ("输入框(" + id + ")") : "输入框";
-            } else if (!text.isEmpty() && !desc.isEmpty() && !desc.equals(text) && desc.length() <= 24) {
-                label = text + "/" + desc;
-            }
-            if (label.isEmpty()) continue;
-
-            String dedupKey = label + "|" + click + "|" + edit;
-            if (!seen.add(dedupKey)) continue;
-
-            StringBuilder sb = new StringBuilder(label);
-            if (edit) sb.append(" [输入]");
-            else if (click) sb.append(" [可点]");
-            if (cx >= 0 && cy >= 0) {
-                sb.append(" [").append(cx).append(",").append(cy).append("]");
-            }
-            digest.put(sb.toString());
-        }
-        return digest;
+        return UnifiedScreenEngine.buildCompactPageDigest(snap);
     }
 
     private static JSONArray buildConciseNodes(JSONObject snap, int maxCount) {
-        JSONArray out = new JSONArray();
-        if (snap == null) return out;
-        JSONArray nodes = snap.optJSONArray("nodes");
-        if (nodes == null) return out;
-        int limit = Math.min(maxCount, nodes.length());
-        for (int i = 0; i < limit; i++) {
-            JSONObject n = nodes.optJSONObject(i);
-            if (n == null) continue;
-            try {
-                JSONObject c = new JSONObject();
-                String text = n.optString("text", "").trim();
-                String desc = n.optString("desc", "").trim();
-                String id = n.optString("id", "").trim();
-                if (!text.isEmpty()) c.put("text", text);
-                if (!desc.isEmpty()) c.put("desc", desc);
-                if (!id.isEmpty()) c.put("id", id);
-                if (n.optBoolean("click", false)) c.put("click", true);
-                if (n.optBoolean("edit", false)) c.put("edit", true);
-                c.put("cx", n.optInt("cx", -1));
-                c.put("cy", n.optInt("cy", -1));
-                out.put(c);
-            } catch (Throwable ignored) {}
-        }
-        return out;
+        return UnifiedScreenEngine.buildConciseNodes(snap, maxCount);
     }
 
     static int countReadableTextLabels(JSONObject snap) {
@@ -1328,7 +1238,7 @@ public class BgVirtualDisplayManager {
                             }
                         }
                         if (!typed && !finalQuery.isEmpty()) {
-                            typed = pasteTextOnBgDisplayFallback(app, mode, displayId, finalQuery);
+                            typed = UnifiedScreenEngine.pasteText(app, null, mode, displayId, finalQuery).ok;
                         }
                         Thread.sleep(250);
 
@@ -1360,6 +1270,7 @@ public class BgVirtualDisplayManager {
                 out.put("ok", launchOk);
                 out.put("virtualDisplayReady", true);
                 out.put("displayId", displayId);
+                out.put("mainScreenOn", UnifiedScreenEngine.isMainScreenInteractive(app));
                 out.put("packageName", pkg);
                 out.put("bgDiag", bgDiag);
                 out.put("diag", bgDiag);
@@ -1369,13 +1280,25 @@ public class BgVirtualDisplayManager {
                 out.put("launchOutput", launchOut);
                 if (recipe != null) out.put("recipe", recipe);
                 if (launchOk) {
-                    if (snap != null) {
-                        attachSnapshotSummary(out, snap, pkg);
-                        maybeAttachScreenshotOrVisionFallback(out, snap, safeArgs);
-                    } else {
-                        out.put("guardState", "normal");
-                        maybeAttachScreenshotOrVisionFallback(out, new JSONObject().put("guardState", "normal"), safeArgs);
+                    UnifiedScreenEngine.ScreenSnapshot unifiedOpen =
+                            UnifiedScreenEngine.readScreenWithExistingA11y(app, displayId, pkg, snap, false);
+                    JSONObject effectiveSnap = unifiedOpen.treeJson;
+                    attachSnapshotSummary(out, effectiveSnap, !unifiedOpen.packageName.isEmpty() ? unifiedOpen.packageName : pkg);
+                    out.put("source", unifiedOpen.getSource());
+                    out.put("ocrFallbackUsed", unifiedOpen.ocrFallbackUsed);
+                    out.put("ocrLineCount", unifiedOpen.getOcrLineCount());
+                    if (unifiedOpen.ocrFallbackUsed && unifiedOpen.ocrResult != null) {
+                        out.put("ocrEngine", unifiedOpen.ocrResult.engineName);
+                        out.put("ocrNodes", LocalOcrEngine.toCompactNodesJson(unifiedOpen.ocrResult));
                     }
+                    if (unifiedOpen.stuckOnSplash) {
+                        out.put("stuckOnSplash", true);
+                        out.put("recommendedFallback", unifiedOpen.recommendedFallback);
+                        if (!unifiedOpen.fallbackHint.isEmpty()) {
+                            out.put("fallbackHint", unifiedOpen.fallbackHint);
+                        }
+                    }
+                    maybeAttachScreenshotOrVisionFallback(out, effectiveSnap, safeArgs);
                     if (!out.has("guardState") || out.optString("guardState", "").trim().isEmpty()) {
                         out.put("guardState", "normal");
                     }
@@ -1401,70 +1324,44 @@ public class BgVirtualDisplayManager {
                 boolean wantScreenshot = shouldIncludeBgScreenshot(safeArgs);
                 boolean uploadToExo = safeArgs.optBoolean("upload_to_exo",
                         safeArgs.optBoolean("uploadToExo", false));
+                boolean forceOcr = safeArgs.optBoolean("force_ocr", safeArgs.optBoolean("forceOcr", false));
 
-                JSONObject tree = null;
-                try {
-                    tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1200,
-                            svc -> svc.dumpDisplaySnapshotJson(displayId, preferPkg, maxNodes));
-                } catch (Throwable ignored) {}
-                if (tree == null) tree = new JSONObject();
-                String guardState = tree.optString("guardState", "normal");
-                String snapPkg = tree.optString("package", "").trim();
-                String effectivePkg = !snapPkg.isEmpty() ? snapPkg : preferPkg;
-                List<String> a11yLines = extractReadableLinesFromSnapshot(tree);
-
-                String capturedB64 = null;
-                boolean ocrFallbackUsed = false;
-                LocalOcrEngine.OcrResult ocrResult = null;
-                boolean sensitiveForOcr = isSensitiveForOcr(app, tree, effectivePkg, a11yLines);
-                if (!sensitiveForOcr
-                        && isTextTooSparseForAccessibilityOnly(a11yLines)
-                        && LocalOcrEngine.isAvailable(app)) {
-                    try {
-                        capturedB64 = PrivilegeExecutor.captureBgDisplayJpegBase64(
-                                LocalOcrEngine.DEFAULT_MAX_LONG_SIDE_PX, 82);
-                    } catch (Throwable ignored) {}
-                    if (capturedB64 != null && !capturedB64.trim().isEmpty()) {
-                        int bgW = PrivilegeExecutor.getBgDisplayWidth();
-                        int bgH = PrivilegeExecutor.getBgDisplayHeight();
-                        ocrResult = LocalOcrEngine.recognizeJpegBase64Sync(
-                                app, capturedB64, bgW, bgH, LocalOcrEngine.recommendedFallbackTimeoutMs());
-                        if (isOcrResultSensitive(ocrResult)) {
-                            guardState = "payment_blocked";
-                            tree.put("guardState", guardState);
-                            tree.put("guardReason", "离线识字检测到支付/密码敏感画面，已安全中止");
-                            tree.put("nodeCount", 0);
-                            tree.put("nodes", new JSONArray());
-                            capturedB64 = null;
-                            ocrResult = null;
-                        } else if (ocrResult != null && ocrResult.hasReadableText()) {
-                            tree = mergeOcrResultIntoSnapshot(tree, ocrResult);
-                            ocrFallbackUsed = true;
-                        }
-                    }
-                }
+                UnifiedScreenEngine.ScreenSnapshot snap =
+                        UnifiedScreenEngine.readScreen(app, displayId, preferPkg, maxNodes, forceOcr);
+                JSONObject tree = snap.treeJson;
+                String guardState = snap.guardState;
 
                 out.put("ok", true);
                 out.put("displayId", displayId);
-                attachSnapshotSummary(out, tree, preferPkg);
-                out.put("source", ocrFallbackUsed ? "ocr_fallback" : "accessibility");
-                out.put("ocrFallbackUsed", ocrFallbackUsed);
-                if (ocrFallbackUsed && ocrResult != null) {
-                    out.put("ocrEngine", ocrResult.engineName);
-                    out.put("ocrLineCount", ocrResult.lineCount());
-                    out.put("ocrElapsedMs", ocrResult.elapsedMs);
-                    out.put("ocrText", ocrResult.compactText);
-                    out.put("ocrNodes", LocalOcrEngine.toCompactNodesJson(ocrResult));
+                out.put("mainScreenOn", snap.mainScreenOn);
+                if (!snap.ocrCaptureError.isEmpty()) {
+                    out.put("ocrCaptureError", snap.ocrCaptureError);
+                }
+                attachSnapshotSummary(out, tree, !snap.packageName.isEmpty() ? snap.packageName : preferPkg);
+                out.put("screenWidth", snap.screenWidth);
+                out.put("screenHeight", snap.screenHeight);
+                out.put("source", snap.getSource());
+                out.put("ocrFallbackUsed", snap.ocrFallbackUsed);
+                out.put("ocrLineCount", snap.getOcrLineCount());
+                if (snap.ocrFallbackUsed && snap.ocrResult != null) {
+                    out.put("ocrEngine", snap.ocrResult.engineName);
+                    out.put("ocrElapsedMs", snap.ocrResult.elapsedMs);
+                    out.put("ocrText", snap.ocrResult.compactText);
+                    out.put("ocrNodes", LocalOcrEngine.toCompactNodesJson(snap.ocrResult));
+                }
+                if (snap.stuckOnSplash) {
+                    out.put("stuckOnSplash", true);
+                    out.put("recommendedFallback", snap.recommendedFallback);
+                    if (!snap.fallbackHint.isEmpty()) {
+                        out.put("fallbackHint", snap.fallbackHint);
+                    }
                 }
                 out.put("uiTree", tree);
 
                 if (wantScreenshot && !"payment_blocked".equals(guardState)) {
-                    String b64 = (capturedB64 != null && !capturedB64.trim().isEmpty()) ? capturedB64.trim() : null;
-                    if (b64 == null) {
-                        try {
-                            b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1024, 76);
-                        } catch (Throwable ignored) {}
-                    }
+                    String b64 = !snap.capturedJpegB64.isEmpty()
+                            ? snap.capturedJpegB64
+                            : UnifiedScreenEngine.captureDisplayJpegBase64(app, displayId, 1024, 76);
                     if (b64 != null && !b64.isEmpty()) {
                         out.put("imageJpegB64", b64);
                         out.put("screenshotJpegB64", b64);
@@ -1502,99 +1399,108 @@ public class BgVirtualDisplayManager {
                 final JSONObject recipe = !preferPkg.isEmpty() ? AppRecipeVault.getRecipe(app, preferPkg) : null;
 
                 PrivilegeExecutor.Mode mode = resolveBgExecMode();
-                JSONObject actResult = PrivilegeSeedManager.withAccessibilityPulse(app, 1600, svc -> {
+                JSONObject actResult = UnifiedScreenEngine.withOptionalAccessibility(app, 1600, svc -> {
                     JSONObject res = new JSONObject();
                     StringBuilder log = new StringBuilder();
                     int limit = Math.min(8, finalSteps.length());
-                    int bgW = PrivilegeExecutor.getBgDisplayWidth();
-                    int bgH = PrivilegeExecutor.getBgDisplayHeight();
-                    int defX = bgW / 2;
-                    int lowY = (int) Math.round(bgH * 0.75);
-                    int highY = (int) Math.round(bgH * 0.2625);
+                    int[] dims = UnifiedScreenEngine.getDisplaySize(app, displayId);
+                    int defX = Math.max(100, dims[0] / 2);
+                    int lowY = (int) Math.round(dims[1] * 0.75);
+                    int highY = (int) Math.round(dims[1] * 0.2625);
+
                     for (int i = 0; i < limit; i++) {
                         JSONObject rawSt = finalSteps.optJSONObject(i);
                         if (rawSt == null) continue;
                         JSONObject st = normalizeActionStep(rawSt);
                         String actOp = st.optString("op", "");
                         String textOrTarget = st.optString("target", st.optString("text", ""));
-                        boolean stepOk = false;
 
-                        JSONObject midGuardCheck = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 8);
-                        String midGuard = midGuardCheck.optString("guardState", "normal");
-                        if ("payment_blocked".equals(midGuard) && !"back".equals(actOp)) {
-                            res.put("ok", false);
-                            res.put("guardState", "payment_blocked");
-                            res.put("guardReason", midGuardCheck.optString("guardReason", "支付/密码界面安全冻结"));
-                            res.put("message", PAYMENT_BLOCKED_MSG);
-                            res.put("log", log.toString());
-                            attachSnapshotSummary(res, midGuardCheck, preferPkg);
-                            return res;
-                        }
-
-                        if ("click_text".equals(actOp)) {
-                            if (ShellMindAccessibilityService.isPaymentConfirmText(textOrTarget)) {
+                        if (svc != null) {
+                            JSONObject midGuardCheck = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 8);
+                            String midGuard = midGuardCheck.optString("guardState", "normal");
+                            if ("payment_blocked".equals(midGuard) && !"back".equals(actOp)) {
                                 res.put("ok", false);
                                 res.put("guardState", "payment_blocked");
+                                res.put("guardReason", midGuardCheck.optString("guardReason", "支付/密码界面安全冻结"));
                                 res.put("message", PAYMENT_BLOCKED_MSG);
                                 res.put("log", log.toString());
                                 attachSnapshotSummary(res, midGuardCheck, preferPkg);
                                 return res;
                             }
-                            stepOk = svc.clickNodeByTextOnDisplay(displayId, textOrTarget);
+                        }
+
+                        UnifiedScreenEngine.ActionOutcome outcome;
+                        String stepTag = "副屏批处理 " + (i + 1) + "/" + limit;
+                        if ("click_text".equals(actOp)) {
+                            outcome = UnifiedScreenEngine.clickText(app, svc, mode, displayId, textOrTarget, stepTag);
                         } else if ("tap_xy".equals(actOp) || "click_xy".equals(actOp)) {
                             int x = st.has("x") ? st.optInt("x", -1) : st.optInt("cx", -1);
                             int y = st.has("y") ? st.optInt("y", -1) : st.optInt("cy", -1);
-                            if (x >= 0 && y >= 0) {
-                                if (svc.isPointOnPaymentConfirmButton(displayId, x, y)) {
-                                    res.put("ok", false);
-                                    res.put("guardState", "payment_blocked");
-                                    res.put("message", PAYMENT_BLOCKED_MSG);
-                                    res.put("log", log.toString());
-                                    attachSnapshotSummary(res, midGuardCheck, preferPkg);
-                                    return res;
-                                }
-                                stepOk = svc.dispatchTapOnDisplay(displayId, x, y);
-                                if (!stepOk) {
-                                    String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + x + " " + y);
-                                    stepOk = isShellInputSuccess(r);
-                                }
-                            }
-                        } else if ("swipe".equals(actOp) || "scroll_down".equals(actOp) || "scroll_up".equals(actOp)) {
-                            boolean isUp = "scroll_up".equals(actOp);
-                            int x1 = st.optInt("x1", defX), y1 = st.optInt("y1", isUp ? highY : lowY);
-                            int x2 = st.optInt("x2", defX), y2 = st.optInt("y2", isUp ? lowY : highY);
-                            int ms = Math.min(1800, Math.max(120, st.optInt("ms", 340)));
-                            stepOk = svc.dispatchSwipeOnDisplay(displayId, x1, y1, x2, y2, ms);
-                            if (!stepOk) {
-                                String r = PrivilegeExecutor.execute(mode,
-                                        "input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
-                                stepOk = isShellInputSuccess(r);
-                            }
+                            outcome = UnifiedScreenEngine.tapXy(app, svc, mode, displayId, x, y, "坐标点击", stepTag);
+                        } else if ("swipe".equals(actOp)) {
+                            int x1 = st.optInt("x1", defX), y1 = st.optInt("y1", lowY);
+                            int x2 = st.optInt("x2", defX), y2 = st.optInt("y2", highY);
+                            int ms = st.optInt("ms", 340);
+                            outcome = UnifiedScreenEngine.swipe(app, svc, mode, displayId, x1, y1, x2, y2, ms);
+                        } else if ("scroll_down".equals(actOp) || "scroll_up".equals(actOp)) {
+                            outcome = UnifiedScreenEngine.scroll(app, svc, mode, displayId, "scroll_up".equals(actOp), st.optInt("ms", 340));
                         } else if ("set_text".equals(actOp) || "paste_text".equals(actOp) || "input_text".equals(actOp)) {
                             String inputStr = st.optString("text", st.optString("target", ""));
-                            stepOk = svc.inputTextOnDisplay(displayId, inputStr);
-                            if (!stepOk && !inputStr.isEmpty()) {
-                                stepOk = pasteTextOnBgDisplayFallback(app, mode, displayId, inputStr);
-                            }
-                        } else if ("enter".equals(actOp)) {
-                            String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 66");
-                            stepOk = isShellInputSuccess(r);
-                        } else if ("back".equals(actOp)) {
-                            String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 4");
-                            stepOk = isShellInputSuccess(r);
+                            outcome = UnifiedScreenEngine.pasteText(app, svc, mode, displayId, inputStr);
+                        } else if ("enter".equals(actOp) || "back".equals(actOp) || "home".equals(actOp)) {
+                            outcome = UnifiedScreenEngine.keyEvent(app, svc, mode, displayId, actOp);
                         } else if ("wait".equals(actOp)) {
                             Thread.sleep(Math.min(3000, Math.max(100, st.optInt("ms", 450))));
-                            stepOk = true;
+                            outcome = UnifiedScreenEngine.ActionOutcome.success("wait");
+                        } else {
+                            outcome = UnifiedScreenEngine.ActionOutcome.miss("不支持的动作: " + actOp);
+                        }
+
+                        if (outcome.blocked) {
+                            res.put("ok", false);
+                            res.put("guardState", "payment_blocked");
+                            res.put("guardReason", outcome.detail);
+                            res.put("message", PAYMENT_BLOCKED_MSG);
+                            res.put("log", log.toString());
+                            return res;
                         }
                         log.append("Step ").append(i + 1).append(" [").append(actOp).append("]: ")
-                                .append(stepOk ? "OK" : "MISS").append('\n');
+                                .append(outcome.formatStepLog()).append('\n');
                         Thread.sleep(240);
                     }
-                    JSONObject postSnap = waitAndAutoCleanBgPage(svc, displayId, preferPkg, recipe, mode, 350);
+
+                    JSONObject postSnap;
+                    UnifiedScreenEngine.ScreenSnapshot unifiedPost;
+                    if (svc != null) {
+                        postSnap = waitAndAutoCleanBgPage(svc, displayId, preferPkg, recipe, mode, 350);
+                        unifiedPost = UnifiedScreenEngine.readScreenWithExistingA11y(
+                                app, displayId, preferPkg, postSnap, false);
+                        postSnap = unifiedPost.treeJson;
+                    } else {
+                        Thread.sleep(350);
+                        unifiedPost = UnifiedScreenEngine.readScreen(app, displayId, preferPkg, 65, false);
+                        postSnap = unifiedPost.treeJson;
+                    }
+
                     res.put("ok", true);
                     res.put("displayId", displayId);
                     res.put("log", log.toString());
                     attachSnapshotSummary(res, postSnap, preferPkg);
+                    if (unifiedPost != null) {
+                        res.put("source", unifiedPost.getSource());
+                        res.put("ocrFallbackUsed", unifiedPost.ocrFallbackUsed);
+                        res.put("ocrLineCount", unifiedPost.getOcrLineCount());
+                        if (unifiedPost.ocrFallbackUsed && unifiedPost.ocrResult != null) {
+                            res.put("ocrNodes", LocalOcrEngine.toCompactNodesJson(unifiedPost.ocrResult));
+                        }
+                        if (unifiedPost.stuckOnSplash) {
+                            res.put("stuckOnSplash", true);
+                            res.put("recommendedFallback", unifiedPost.recommendedFallback);
+                            if (!unifiedPost.fallbackHint.isEmpty()) {
+                                res.put("fallbackHint", unifiedPost.fallbackHint);
+                            }
+                        }
+                    }
                     if (!res.has("guardState") || res.optString("guardState", "").trim().isEmpty()) {
                         res.put("guardState", "normal");
                     }
@@ -1699,6 +1605,10 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_close".equals(op)) {
+                int activeDid = PrivilegeExecutor.getActiveBgDisplayId();
+                if (activeDid > 0) {
+                    UnifiedScreenEngine.clearDisplayState(activeDid);
+                }
                 PrivilegeExecutor.releaseBgDisplay();
                 out.put("ok", true).put("displayId", -1).put("guardState", "normal");
                 return out;
@@ -1826,28 +1736,10 @@ public class BgVirtualDisplayManager {
     private static final Pattern XML_TEXT_OR_DESC_ATTR =
             Pattern.compile("\\b(?:text|content-desc)=\"([^\"]+)\"");
 
-    /**
-     * 判断当前无障碍提取文本是否过于稀疏，需要自动启用本地离线中文 OCR 兜底（纯 JVM 可单测）：
-     * 有效行数 < 4 或总字符数 < 24 时判定需要 OCR 补齐。
-     */
     static boolean isTextTooSparseForAccessibilityOnly(List<String> lines) {
-        if (lines == null || lines.isEmpty()) return true;
-        int validCount = 0;
-        int totalChars = 0;
-        for (String raw : lines) {
-            String clean = normalizeCollectLine(raw);
-            if (!clean.isEmpty()) {
-                validCount++;
-                totalChars += clean.length();
-            }
-        }
-        return validCount < OCR_FALLBACK_MIN_TEXT_NODES || totalChars < OCR_FALLBACK_MIN_TOTAL_CHARS;
+        return UnifiedScreenEngine.isTextTooSparseForAccessibilityOnly(lines);
     }
 
-    /**
-     * 隐私与敏感页面安全门控（纯 JVM 可单测）：
-     * 支付/密码/银行/用户黑名单/隐身保护态下严禁触发截帧与 OCR。
-     */
     static boolean isSensitivePackageOrScreenForOcr(
             String guardState,
             String packageName,
@@ -1858,29 +1750,11 @@ public class BgVirtualDisplayManager {
             boolean autoStealthActive,
             List<String> a11yLines
     ) {
-        if ("payment_blocked".equals(guardState)) return true;
-        if (manualStealthActive || autoStealthActive) return true;
-        if (a11yLines != null) {
-            for (String line : a11yLines) {
-                if (line == null || line.trim().isEmpty()) continue;
-                if ("payment_blocked".equals(ShellMindAccessibilityService.classifyGuardState(false, line))) {
-                    return true;
-                }
-            }
-        }
-        String pkg = packageName != null ? packageName.trim() : "";
-        if (!pkg.isEmpty()) {
-            AutoStealthGuard.Decision d = AutoStealthGuard.evaluate(pkg, appCategory, appLabel, customProtectedSet);
-            if (d.shouldStealth && ("finance".equals(d.category) || "custom".equals(d.category))) {
-                return true;
-            }
-        }
-        return false;
+        return UnifiedScreenEngine.isSensitivePackageOrScreenForOcr(
+                guardState, packageName, appLabel, appCategory, customProtectedSet,
+                manualStealthActive, autoStealthActive, a11yLines);
     }
 
-    /**
-     * 综合决定当前页面是否允许且需要自动启用本地离线中文 OCR 兜底（纯 JVM 可单测）。
-     */
     static boolean shouldTriggerOcrFallback(
             String guardState,
             String packageName,
@@ -1891,120 +1765,21 @@ public class BgVirtualDisplayManager {
             boolean autoStealthActive,
             List<String> a11yLines
     ) {
-        if (isSensitivePackageOrScreenForOcr(guardState, packageName, appLabel, appCategory,
-                customProtectedSet, manualStealthActive, autoStealthActive, a11yLines)) {
-            return false;
-        }
-        return isTextTooSparseForAccessibilityOnly(a11yLines);
+        return UnifiedScreenEngine.shouldTriggerOcrFallback(
+                guardState, packageName, appLabel, appCategory, customProtectedSet,
+                manualStealthActive, autoStealthActive, a11yLines);
     }
 
-    /**
-     * 运行态隐私安全门控：结合无障碍 guardState、AutoStealthGuard 与隐私黑名单，
-     * 严禁在敏感支付/银行/密码屏触发本地 OCR。
-     */
     static boolean isSensitiveForOcr(Context app, JSONObject snap, String pkg, List<String> a11yLines) {
-        String guardState = snap != null ? snap.optString("guardState", "normal") : "normal";
-        if ("payment_blocked".equals(guardState)) return true;
-
-        String cleanPkg = pkg != null ? pkg.trim() : "";
-        if (cleanPkg.isEmpty() && snap != null) {
-            cleanPkg = snap.optString("package", "").trim();
-        }
-        boolean manualStealth = app != null && AutoStealthGuard.isLevel1ManualStealthActive(app);
-        boolean autoStealth = AutoStealthGuard.isAutoStealthCurrentlyActive();
-        if (manualStealth || autoStealth) return true;
-        if (app != null && !cleanPkg.isEmpty() && ConfigManager.isPackageBlacklisted(app, cleanPkg)) {
-            return true;
-        }
-
-        String appLabel = "";
-        int appCategory = AutoStealthGuard.CATEGORY_UNDEFINED_COMPAT;
-        Set<String> customSet = Collections.emptySet();
-        if (app != null) {
-            customSet = AutoStealthGuard.parseCustomProtectedSet(ConfigManager.getPrivacyBlacklist(app));
-            if (!cleanPkg.isEmpty()) {
-                try {
-                    PackageManager pm = app.getPackageManager();
-                    if (pm != null) {
-                        ApplicationInfo ai = pm.getApplicationInfo(cleanPkg, 0);
-                        if (ai != null) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                appCategory = ai.category;
-                            }
-                            CharSequence cs = pm.getApplicationLabel(ai);
-                            if (cs != null) appLabel = cs.toString().trim();
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        return isSensitivePackageOrScreenForOcr(
-                guardState, cleanPkg, appLabel, appCategory, customSet, manualStealth, autoStealth, a11yLines);
+        return UnifiedScreenEngine.isSensitiveForOcr(app, snap, pkg, a11yLines);
     }
 
-    /**
-     * OCR 识字后二次敏感筛查：若自绘画面本身为支付密码弹窗，立刻阻断并清空结果。
-     */
     static boolean isOcrResultSensitive(LocalOcrEngine.OcrResult ocrResult) {
-        if (ocrResult == null || !ocrResult.ok || ocrResult.compactText.isEmpty()) return false;
-        return "payment_blocked".equals(
-                ShellMindAccessibilityService.classifyGuardState(false, ocrResult.compactText));
+        return UnifiedScreenEngine.isOcrResultSensitive(ocrResult);
     }
 
-    /**
-     * 将本地 OCR 识别出的行与坐标节点按无障碍语义树统一风格去重合入快照 JSON（纯 JVM 可单测）。
-     */
     static JSONObject mergeOcrResultIntoSnapshot(JSONObject baseSnap, LocalOcrEngine.OcrResult ocrResult) {
-        JSONObject merged = new JSONObject();
-        try {
-            if (baseSnap != null) {
-                java.util.Iterator<String> keys = baseSnap.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    merged.put(k, baseSnap.opt(k));
-                }
-            }
-            JSONArray outNodes = new JSONArray();
-            Set<String> seenFp = new LinkedHashSet<>();
-            JSONArray existing = baseSnap != null ? baseSnap.optJSONArray("nodes") : null;
-            if (existing != null) {
-                for (int i = 0; i < existing.length(); i++) {
-                    JSONObject n = existing.optJSONObject(i);
-                    if (n == null) continue;
-                    outNodes.put(n);
-                    String fpT = computeCollectFingerprint(n.optString("text", ""));
-                    String fpD = computeCollectFingerprint(n.optString("desc", ""));
-                    if (!fpT.isEmpty()) seenFp.add(fpT);
-                    if (!fpD.isEmpty()) seenFp.add(fpD);
-                }
-            }
-            int addedOcrNodes = 0;
-            if (ocrResult != null && ocrResult.ok) {
-                JSONObject compact = LocalOcrEngine.toCompactNodesJson(ocrResult);
-                JSONArray ocrNodes = compact.optJSONArray("nodes");
-                if (ocrNodes != null) {
-                    for (int i = 0; i < ocrNodes.length(); i++) {
-                        JSONObject on = ocrNodes.optJSONObject(i);
-                        if (on == null) continue;
-                        String text = normalizeCollectLine(on.optString("text", ""));
-                        String fp = computeCollectFingerprint(text);
-                        if (fp.isEmpty() || !seenFp.add(fp)) continue;
-                        outNodes.put(on);
-                        addedOcrNodes++;
-                    }
-                }
-                merged.put("ocrEngine", ocrResult.engineName);
-                merged.put("ocrLineCount", ocrResult.lineCount());
-                merged.put("ocrElapsedMs", ocrResult.elapsedMs);
-            }
-            merged.put("nodes", outNodes);
-            merged.put("nodeCount", outNodes.length());
-            if (addedOcrNodes > 0 || (ocrResult != null && ocrResult.hasReadableText())) {
-                merged.put("source", "ocr_fallback");
-                merged.put("ocrFallbackUsed", true);
-            }
-        } catch (Throwable ignored) {}
-        return merged;
+        return UnifiedScreenEngine.mergeOcrResultIntoSnapshot(baseSnap, ocrResult);
     }
 
     static String normalizeCollectLine(String raw) {

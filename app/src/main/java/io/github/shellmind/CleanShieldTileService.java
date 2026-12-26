@@ -6,9 +6,9 @@ import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
 /**
- * 下拉控制中心快捷磁贴 #2：🛡️ 素机净空护盾
+ * 下拉控制中心快捷磁贴 #2：隐私与隐身快捷开关
  * 启动对调试态敏感的游戏或银行/金融 App 前点一下，
- * 一键清零无障碍与无线调试（拔线状态下同步关闭 USB 调试与开发者选项），保留永久过户火种随时自复活。
+ * 一键关闭无障碍与无线调试（拔线状态下同步关闭 USB 调试与开发者选项），保留本机持久化系统授权以便随时恢复。
  */
 public class CleanShieldTileService extends TileService {
 
@@ -24,7 +24,7 @@ public class CleanShieldTileService extends TileService {
         if (AutoStealthGuard.isLevel1ManualStealthActive(getApplicationContext())) {
             String msg = AutoStealthGuard.exitTrueStealth(getApplicationContext());
             if (!AutoStealthGuard.isTrueStealthActive(getApplicationContext())) {
-                OverlayHudManager.updateStatus(getApplicationContext(), "退出防检测隐身模式", msg);
+                OverlayHudManager.updateStatus(getApplicationContext(), "退出隐私隐身模式", msg);
             }
             Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
         } else {

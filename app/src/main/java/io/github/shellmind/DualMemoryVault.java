@@ -69,7 +69,7 @@ public class DualMemoryVault {
         ) {
             this.id = id != null ? id.trim() : "";
             this.text = text != null ? text.trim() : "";
-            this.category = (category != null && !category.trim().isEmpty()) ? category.trim() : "个人习惯";
+            this.category = localizeCategoryLabel(category, "", "个人习惯");
             this.source = (source != null && !source.trim().isEmpty()) ? source.trim() : "local";
             this.stale = stale;
             this.updatedAt = updatedAt;
@@ -1016,20 +1016,31 @@ public class DualMemoryVault {
         return !detail.isEmpty() ? detail : title;
     }
 
+    static String localizeCategoryLabel(String raw, String domain, String defaultCategory) {
+        String clean = raw != null ? raw.trim() : "";
+        String dom = domain != null ? domain.trim() : "";
+        String low = clean.toLowerCase(Locale.ROOT);
+        if ("canon".equals(low)) return "核心原则";
+        if ("legacy".equals(low) || "migrated".equals(low) || "history".equals(low)) return "历史记忆";
+        if ("domain".equals(low) || "domains".equals(low)) {
+            return !dom.isEmpty() ? dom : "领域知识";
+        }
+        if ("playbook".equals(low) || "playbooks".equals(low)) return "经验做法";
+        if ("archive".equals(low) || "archived".equals(low)) return "已归档";
+        if ("preference".equals(low) || "preferences".equals(low) || "habit".equals(low)) return "个人习惯";
+        if ("memory".equals(low) || "memories".equals(low)) return "长期记忆";
+        if ("note".equals(low) || "notes".equals(low)) return "记下的事";
+        if ("project".equals(low) || "projects".equals(low)) return "项目记录";
+        if (!clean.isEmpty()) return clean;
+        if (!dom.isEmpty()) return dom;
+        return (defaultCategory != null && !defaultCategory.isEmpty()) ? defaultCategory : "电脑记忆";
+    }
+
     private static String normalizeRemoteCategory(JSONObject c, String defaultCategory) {
         String raw = c.optString("category",
                 c.optString("tag", c.optString("kind", ""))).trim();
         String domain = c.optString("domain", "").trim();
-        String low = raw.toLowerCase(Locale.ROOT);
-        if ("canon".equals(low)) return "核心原则";
-        if ("domain".equals(low) || "domains".equals(low)) {
-            return !domain.isEmpty() ? domain : "领域知识";
-        }
-        if ("playbook".equals(low) || "playbooks".equals(low)) return "经验做法";
-        if ("archive".equals(low) || "archived".equals(low)) return "已归档";
-        if (!raw.isEmpty()) return raw;
-        if (!domain.isEmpty()) return domain;
-        return (defaultCategory != null && !defaultCategory.isEmpty()) ? defaultCategory : "电脑记忆";
+        return localizeCategoryLabel(raw, domain, defaultCategory);
     }
 
     static long parseRemoteUpdatedAtMs(JSONObject c) {
@@ -1193,7 +1204,7 @@ public class DualMemoryVault {
                     String path = o.optString("path", "").trim();
                     String text = o.optString("text", "").trim();
                     if (text.isEmpty()) continue;
-                    String category = o.optString("category", "电脑记忆").trim();
+                    String category = localizeCategoryLabel(o.optString("category", "电脑记忆"), "", "电脑记忆");
                     String source = o.optString("source", "desktop").trim();
                     long updatedAt = o.optLong("updatedAt", System.currentTimeMillis());
                     String key = computeMemoryCardKey(id, text);

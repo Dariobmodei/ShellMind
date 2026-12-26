@@ -308,7 +308,7 @@ public final class AutoStealthGuard {
                     failed ? "隐身恢复未完成" : "已退出隐身模式", msg);
         }
         return new StealthToggleResult(!failed, failed,
-                failed ? "防检测隐身未开启" : "已进入真隐身模式", msg);
+                failed ? "隐私隐身未开启" : "已进入隐私隐身模式", msg);
     }
 
     /**
@@ -475,6 +475,8 @@ public final class AutoStealthGuard {
         if (ConfigManager.isPartEnabled(app, "exo-remote")) {
             MobileCompanionServer.ensureStarted(app);
             ExoRemoteClient.startOrEnsureMobileWorkerLoop(app);
+            RemoteRelayCommandPoller.ensureSyncedWithHostState(app);
+            ExoStreamHub.ensureSyncedWithHostState(app);
         }
         syncWatcherLifecycle(app);
         FeedbackController.pulseSuccess(app);

@@ -333,20 +333,20 @@ public class ModelProfileManager {
     }
 
     public static String getApiKeyForSlot(Context ctx, String slot) {
-        SharedPreferences sp = ConfigManager.prefs(ctx);
         if ("helper".equals(slot)) {
-            String hk = sp.getString("helper_api_key", "").trim();
+            String hk = SecureCredentialStore.getSlotApiKey(ctx, "helper");
             if (!hk.isEmpty()) return hk;
+            SharedPreferences sp = ConfigManager.prefs(ctx);
             JSONObject helper = getSlot(ctx, "helper");
             JSONObject primary = getSlot(ctx, "primary");
             String hUrl = helper.optString("baseUrl", "").trim();
             String pUrl = primary.optString("baseUrl", sp.getString("base_url", "")).trim();
             if (!hUrl.isEmpty() && isSameOrigin(hUrl, pUrl)) {
-                return sp.getString("api_key", "").trim();
+                return SecureCredentialStore.getSlotApiKey(ctx, "primary");
             }
             return "";
         }
-        return sp.getString("api_key", "").trim();
+        return SecureCredentialStore.getSlotApiKey(ctx, "primary");
     }
 
     public static synchronized void saveCredentialsAndEndpoint(
@@ -400,17 +400,20 @@ public class ModelProfileManager {
                 if (!cleanUrl.isEmpty()) ed.putString("base_url", cleanUrl);
                 if (!cleanModel.isEmpty()) ed.putString("preferred_model", cleanModel);
                 ed.putString("api_protocol", PROTO_GEMINI.equals(cleanProto) ? "GEMINI" : "OPENAI");
-                if (apiKey != null && !apiKey.trim().isEmpty()) {
-                    ed.putString("api_key", apiKey.trim());
-                }
                 ed.apply();
+                if (apiKey != null && !apiKey.trim().isEmpty()) {
+                    SecureCredentialStore.saveSlotApiKey(ctx, "primary", apiKey.trim());
+                }
             } else {
                 if (apiKey != null && !apiKey.trim().isEmpty()) {
-                    ConfigManager.prefs(ctx).edit().putString("helper_api_key", apiKey.trim()).apply();
+                    SecureCredentialStore.saveSlotApiKey(ctx, "helper", apiKey.trim());
                 }
             }
             HOST_ROUTE_CACHE.clear();
             persistQuietly(ctx, root);
+            if (!isHelper) {
+                CapabilityEvidenceStore.resetVisionEvidence(ctx, cleanUrl, cleanModel);
+            }
         } catch (Throwable ignored) {}
     }
 

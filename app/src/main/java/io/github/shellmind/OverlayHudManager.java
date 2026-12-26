@@ -875,7 +875,7 @@ public class OverlayHudManager {
             if (AutoStealthGuard.isLevel1ManualStealthActive(app)) {
                 String msg = AutoStealthGuard.exitTrueStealth(app);
                 if (!AutoStealthGuard.isTrueStealthActive(app)) {
-                    updateStatus(app, "退出防检测隐身模式", msg);
+                    updateStatus(app, "退出隐私隐身模式", msg);
                 }
                 android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show();
             } else {

@@ -6,6 +6,7 @@ import android.util.Base64;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -15,6 +16,8 @@ import java.io.OutputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +40,7 @@ import javax.crypto.Cipher;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
@@ -51,17 +55,17 @@ import javax.net.ssl.X509TrustManager;
  */
 public class SelfAdbReviver {
 
-    private static final int A_CNXN = 0x4e584e43;
-    private static final int A_AUTH = 0x48545541;
-    private static final int A_OPEN = 0x4e45504f;
-    private static final int A_OKAY = 0x59414b4f;
-    private static final int A_CLSE = 0x45534c43;
-    private static final int A_WRTE = 0x45545257;
-    private static final int A_STLS = 0x534c5453;
+    static final int A_CNXN = 0x4e584e43;
+    static final int A_AUTH = 0x48545541;
+    static final int A_OPEN = 0x4e45504f;
+    static final int A_OKAY = 0x59414b4f;
+    static final int A_CLSE = 0x45534c43;
+    static final int A_WRTE = 0x45545257;
+    static final int A_STLS = 0x534c5453;
 
-    private static final int A_VERSION = 0x01000001;
-    private static final int A_STLS_VERSION = 0x01000000;
-    private static final int MAX_PAYLOAD = 1024 * 1024;
+    static final int A_VERSION = 0x01000001;
+    static final int A_STLS_VERSION = 0x01000000;
+    static final int MAX_PAYLOAD = 1024 * 1024;
     private static final int A_AUTH_TOKEN = 1;
     private static final int A_AUTH_SIGNATURE = 2;
     private static final int A_AUTH_RSAPUBLICKEY = 3;
@@ -122,6 +126,37 @@ public class SelfAdbReviver {
     }
 
     private static final long HUB_ALIVE_POLL_MS = 5500L;
+    static final int POST_TLS_INITIAL_READ_TIMEOUT_MS = 1200;
+    static final int POST_TLS_AFTER_SEND_READ_TIMEOUT_MS = 3500;
+    static final long INTERACTIVE_KEY_BIND_WAIT_MS = 25000L;
+
+    enum PostTlsCnxnStatus {
+        CONNECTED,
+        TIMEOUT,
+        PEER_REJECTED,
+        UNEXPECTED_PACKET,
+        IO_ERROR
+    }
+
+    static final class PostTlsCnxnOutcome {
+        final PostTlsCnxnStatus status;
+        final boolean sentClientCnxn;
+        final String errorDetail;
+
+        PostTlsCnxnOutcome(PostTlsCnxnStatus status, boolean sentClientCnxn, String errorDetail) {
+            this.status = status;
+            this.sentClientCnxn = sentClientCnxn;
+            this.errorDetail = errorDetail != null ? errorDetail : "";
+        }
+    }
+
+    private static boolean isExplicitUnpairedDetail(String detail) {
+        return detail != null && (detail.contains("尚未授信") || detail.contains("重新用 6 位配对码"));
+    }
+
+    private static boolean isRsaAuthPendingDetail(String detail) {
+        return detail != null && (detail.contains("RSA 鉴权") || detail.contains("一律允许"));
+    }
 
     public static ReviveResult autoEnsureShizukuHub(Context ctx, boolean interactiveKeyBind) {
         if (ShizukuCompatHub.isHubAlive()) {
@@ -130,7 +165,10 @@ public class SelfAdbReviver {
         }
         String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
         ReviveResult r5555 = executeLocalAdbShellInternal(
-                ctx, "127.0.0.1", 5555, bootCmd, interactiveKeyBind ? 25000L : 3500L, interactiveKeyBind);
+                ctx, "127.0.0.1", 5555, bootCmd,
+                interactiveKeyBind ? INTERACTIVE_KEY_BIND_WAIT_MS : 3500L,
+                interactiveKeyBind);
+        ReviveResult r5555BootFailure = null;
         if (r5555.tlsHandshakeOk) {
             boolean alive = r5555.hubAlive || pollHubAlive(HUB_ALIVE_POLL_MS);
             if (alive) {
@@ -138,14 +176,37 @@ public class SelfAdbReviver {
                 return new ReviveResult(true, 5555, true, true,
                         "脱机本地 ADB (127.0.0.1:5555) 唤醒成功！内置高权限服务 (uid=2000) 已上线。");
             }
+            String logTail = readShzBootLogTail(ctx, "127.0.0.1", 5555);
+            String diagDetail = r5555.detail;
+            if (!logTail.isEmpty()) {
+                diagDetail = diagDetail + "；sm_shz.log 尾部：" + logTail;
+            }
+            r5555BootFailure = new ReviveResult(true, 5555, true, false, diagDetail);
         }
-        return reviveShizukuHubOverLocalTls(ctx);
+        boolean port5555AwaitingRsaAuth = isRsaAuthPendingDetail(r5555.detail);
+
+        ReviveResult tlsRes = reviveShizukuHubOverLocalTls(ctx);
+        if (tlsRes != null && tlsRes.hubAlive) {
+            return tlsRes;
+        }
+        if (port5555AwaitingRsaAuth && (tlsRes == null || !tlsRes.portFound)) {
+            return r5555;
+        }
+        if (r5555BootFailure != null && (tlsRes == null || !tlsRes.portFound)) {
+            return r5555BootFailure;
+        }
+        return tlsRes != null ? tlsRes : r5555;
     }
 
     /**
      * 直连已知无线调试连接端口唤醒 sm_shz_hub，避免配对后丢弃已发现端口再次重扫 mDNS、盲连 5555 或重写 adb_wifi_enabled。
      */
     public static ReviveResult autoEnsureShizukuHubOnPort(Context ctx, int knownConnectPort, String knownHost) {
+        return autoEnsureShizukuHubOnPort(ctx, knownConnectPort, knownHost, false);
+    }
+
+    public static ReviveResult autoEnsureShizukuHubOnPort(
+            Context ctx, int knownConnectPort, String knownHost, boolean interactiveKeyBind) {
         if (ShizukuCompatHub.isHubAlive()) {
             ensurePermissionsAutoGrantedViaHub(ctx);
             return new ReviveResult(true, knownConnectPort, true, true, "内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
@@ -155,14 +216,22 @@ public class SelfAdbReviver {
         }
         String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
         SelfDiagnostics.log("ADB_REVIVE", "Direct connect known port=" + knownConnectPort
-                + " host=" + (knownHost != null ? knownHost : "127.0.0.1"));
-        ReviveResult res = executeLocalAdbShellOnHosts(ctx, knownHost, knownConnectPort, bootCmd, 4500L, false);
+                + " host=" + (knownHost != null ? knownHost : "127.0.0.1")
+                + " interactiveKeyBind=" + interactiveKeyBind);
+        long authWaitMs = interactiveKeyBind ? INTERACTIVE_KEY_BIND_WAIT_MS : 4500L;
+        ReviveResult res = executeLocalAdbShellOnHosts(
+                ctx, knownHost, knownConnectPort, bootCmd, authWaitMs, interactiveKeyBind);
         if (res.tlsHandshakeOk) {
+            if (knownConnectPort != 5555) {
+                ConfigManager.saveLastWirelessAdbEndpoint(ctx, knownHost, knownConnectPort);
+            }
             boolean alive = res.hubAlive || pollHubAlive(HUB_ALIVE_POLL_MS);
             if (alive) {
                 ensurePermissionsAutoGrantedViaHub(ctx);
-                return new ReviveResult(true, knownConnectPort, true, true,
-                        "脱机 TLSv1.3 本地无线 ADB 唤醒成功（端口 " + knownConnectPort + "），内置高权限服务 (uid=2000) 已上线。");
+                String okMsg = knownConnectPort == 5555
+                        ? "脱机本地 ADB (127.0.0.1:5555) 唤醒成功！内置高权限服务 (uid=2000) 已上线。"
+                        : "脱机 TLSv1.3 本地无线 ADB 唤醒成功（端口 " + knownConnectPort + "），内置高权限服务 (uid=2000) 已上线。";
+                return new ReviveResult(true, knownConnectPort, true, true, okMsg);
             }
             String logTail = readShzBootLogTail(ctx, knownHost, knownConnectPort);
             String diagDetail = res.detail;
@@ -225,16 +294,46 @@ public class SelfAdbReviver {
             ensurePermissionsAutoGrantedViaHub(ctx);
             return new ReviveResult(true, 0, true, true, "内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
         }
+
+        // 优先复用最近一次成功连接的无线调试 (host, port)，先做 350ms TCP 连通探活
+        int rememberedPort = ConfigManager.getLastWirelessAdbPort(ctx);
+        String rememberedHost = ConfigManager.getLastWirelessAdbHost(ctx);
+        ReviveResult rememberedFail = null;
+        if (rememberedPort > 0 && rememberedPort != 5555) {
+            PrivilegeSeedManager.WirelessEndpoint liveRemembered =
+                    PrivilegeSeedManager.probeReachableWirelessEndpoint(rememberedHost, rememberedPort);
+            if (liveRemembered != null) {
+                SelfDiagnostics.log("ADB_REVIVE",
+                        "Reusing reachable remembered wireless endpoint "
+                                + liveRemembered.host + ":" + liveRemembered.port);
+                ReviveResult r = autoEnsureShizukuHubOnPort(ctx, liveRemembered.port, liveRemembered.host, false);
+                if (r != null && r.hubAlive) {
+                    return r;
+                }
+                rememberedFail = r;
+                if (r != null && isExplicitUnpairedDetail(r.detail)) {
+                    return r;
+                }
+            } else {
+                SelfDiagnostics.log("ADB_REVIVE",
+                        "Remembered wireless endpoint unreachable, fallback to NSD: "
+                                + (rememberedHost.isEmpty() ? "127.0.0.1" : rememberedHost) + ":" + rememberedPort);
+            }
+        }
+
         PrivilegeSeedManager.WirelessEndpoint ep =
                 PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbEndpoint(ctx, 4500);
         if (ep == null || ep.port <= 0) {
+            if (rememberedFail != null) {
+                return rememberedFail;
+            }
             SelfDiagnostics.log("ADB_REVIVE", "autoRevive port=-1 (no wifi or adb_wifi blocked)");
             return new ReviveResult(false, -1, false, false,
-                    "未探测到本机无线调试 TLS 端口（请确认已连接 Wi-Fi 且系统无线调试开关处于开启状态）。");
+                    "未探测到本机无线调试 TLS 端口（请确认已连接 Wi-Fi 且系统无线调试开关处于开启状态；也可点下方手动填 5 位连接端口）。");
         }
 
         SelfDiagnostics.log("ADB_REVIVE", "Discovered local _adb-tls-connect " + ep.host + ":" + ep.port);
-        return autoEnsureShizukuHubOnPort(ctx, ep.port, ep.host);
+        return autoEnsureShizukuHubOnPort(ctx, ep.port, ep.host, false);
     }
 
     public static ReviveResult executeLocalShellOverTls(Context ctx, int port, String shellCommand) {
@@ -265,13 +364,107 @@ public class SelfAdbReviver {
                 return r;
             }
             lastRes = r;
-            // 若已连通并走完协议判断（例如明确未授信密钥或未知帧），无需对另一路重复握手
-            if (r.detail != null && (r.detail.contains("尚未授信") || r.detail.contains("RSA 鉴权"))) {
+            // 若已连通并走完协议判断（例如明确未授信密钥或 RSA 鉴权等待），无需对另一路重复握手
+            if (isExplicitUnpairedDetail(r.detail) || isRsaAuthPendingDetail(r.detail)) {
                 return r;
             }
         }
         return lastRes != null ? lastRes
                 : new ReviveResult(false, port, false, ShizukuCompatHub.isHubAlive(), "连接无线调试端口失败。");
+    }
+
+    static PostTlsCnxnOutcome exchangePostTlsCnxn(
+            Socket sock, InputStream in, OutputStream out,
+            int initialReadTimeoutMs, int postSendReadTimeoutMs) {
+        boolean needSendClientCnxn = false;
+        try {
+            sock.setSoTimeout(Math.max(200, initialReadTimeoutMs));
+            AdbPacket postTls = readPacketStrict(in);
+            if (postTls.cmd == A_CNXN) {
+                return new PostTlsCnxnOutcome(PostTlsCnxnStatus.CONNECTED, false, "");
+            }
+            needSendClientCnxn = true;
+        } catch (SocketTimeoutException ste) {
+            needSendClientCnxn = true;
+        } catch (EOFException | SSLException | SocketException rejectErr) {
+            return new PostTlsCnxnOutcome(
+                    PostTlsCnxnStatus.PEER_REJECTED,
+                    false,
+                    rejectErr.getClass().getSimpleName() + ": " + rejectErr.getMessage());
+        } catch (IOException ioe) {
+            return new PostTlsCnxnOutcome(
+                    PostTlsCnxnStatus.IO_ERROR,
+                    false,
+                    ioe.getClass().getSimpleName() + ": " + ioe.getMessage());
+        }
+
+        if (needSendClientCnxn) {
+            try {
+                sock.setSoTimeout(Math.max(500, postSendReadTimeoutMs));
+                sendPacket(out, A_CNXN, A_VERSION, MAX_PAYLOAD, FEATURES_STR.getBytes(StandardCharsets.UTF_8));
+                AdbPacket postTls = readPacketStrict(in);
+                if (postTls.cmd == A_CNXN) {
+                    return new PostTlsCnxnOutcome(PostTlsCnxnStatus.CONNECTED, true, "");
+                }
+                return new PostTlsCnxnOutcome(
+                        PostTlsCnxnStatus.UNEXPECTED_PACKET,
+                        true,
+                        "unexpected cmd=0x" + Integer.toHexString(postTls.cmd));
+            } catch (SocketTimeoutException ste) {
+                return new PostTlsCnxnOutcome(
+                        PostTlsCnxnStatus.TIMEOUT,
+                        true,
+                        "SocketTimeoutException: " + ste.getMessage());
+            } catch (EOFException | SSLException | SocketException rejectErr) {
+                return new PostTlsCnxnOutcome(
+                        PostTlsCnxnStatus.PEER_REJECTED,
+                        true,
+                        rejectErr.getClass().getSimpleName() + ": " + rejectErr.getMessage());
+            } catch (IOException ioe) {
+                return new PostTlsCnxnOutcome(
+                        PostTlsCnxnStatus.IO_ERROR,
+                        true,
+                        ioe.getClass().getSimpleName() + ": " + ioe.getMessage());
+            }
+        }
+        return new PostTlsCnxnOutcome(PostTlsCnxnStatus.IO_ERROR, false, "unknown");
+    }
+
+    /**
+     * 根据 TLS 升级后的 CNXN 交换结果决策状态持久化与返回错误：
+     * - CONNECTED：标记已配对并记住端口，返回 null 继续执行 shell；
+     * - TIMEOUT / IO_ERROR / UNEXPECTED_PACKET：严禁误清已配对标记，返回明确重试提示；
+     * - PEER_REJECTED：仅在对端明确立即 EOF/断开拒绝时清除配对标记并提示重新配对。
+     */
+    static ReviveResult evaluatePostTlsCnxnOutcome(
+            Context ctx, String host, int port, PostTlsCnxnOutcome outcome) {
+        if (outcome == null) {
+            return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
+                    "端口 `" + host + ":" + port + "` TLSv1.3 握手后状态未知，请重试。");
+        }
+        if (outcome.status == PostTlsCnxnStatus.CONNECTED) {
+            ConfigManager.markWirelessAdbPaired(ctx, true);
+            ConfigManager.saveLastWirelessAdbEndpoint(ctx, host, port);
+            return null;
+        }
+        if (outcome.status == PostTlsCnxnStatus.TIMEOUT) {
+            SelfDiagnostics.log("ADB_REVIVE",
+                    "TLS 1.3 post-handshake CNXN timeout on " + host + ":" + port
+                            + " (preserve paired flag): " + outcome.errorDetail);
+            return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
+                    "端口 `" + host + ":" + port + "` TLSv1.3 握手后等待 adbd 响应超时（已保留配对状态，请重试或重新开关一次无线调试）。");
+        }
+        if (outcome.status == PostTlsCnxnStatus.PEER_REJECTED) {
+            ConfigManager.markWirelessAdbPaired(ctx, false);
+            SelfDiagnostics.log("ADB_REVIVE",
+                    "TLS 1.3 handshake ok, peer rejected/closed on CNXN (unpaired key): " + outcome.errorDetail);
+            return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
+                    "端口 `" + host + ":" + port + "` TLSv1.3 握手成功，但对端立即断开拒绝（本机 adbd 尚未授信 ShellMind 密钥，请重新用 6 位配对码完成一次无线调试配对）。");
+        }
+        SelfDiagnostics.log("ADB_REVIVE",
+                "TLS 1.3 post-handshake error on " + host + ":" + port + ": " + outcome.errorDetail);
+        return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
+                "端口 `" + host + ":" + port + "` TLSv1.3 握手后通信异常（已保留配对状态）：" + outcome.errorDetail);
     }
 
     private static ReviveResult executeLocalAdbShellInternal(
@@ -300,6 +493,7 @@ public class SelfAdbReviver {
             }
 
             boolean usedTls = false;
+            Socket activeSocket = plain;
             if (first.cmd == A_STLS) {
                 // 2. 回应 STLS 并升级 Socket 为纯 Java TLSv1.3 客户端握手
                 sendPacket(out, A_STLS, A_STLS_VERSION, 0, null);
@@ -310,23 +504,21 @@ public class SelfAdbReviver {
                 sslSocket.setUseClientMode(true);
                 sslSocket.startHandshake();
                 usedTls = true;
+                activeSocket = sslSocket;
 
                 in = sslSocket.getInputStream();
                 out = sslSocket.getOutputStream();
 
-                // 3. TLS 加密信道内再次读取/确认 CNXN
-                AdbPacket postTls = readPacket(in);
-                if (postTls == null || postTls.cmd != A_CNXN) {
-                    sendPacket(out, A_CNXN, A_VERSION, MAX_PAYLOAD, FEATURES_STR.getBytes(StandardCharsets.UTF_8));
-                    postTls = readPacket(in);
+                // 3. TLS 加密信道内短超时探测服务端是否先发 CNXN，超时或非 CNXN 立即补发 CNXN，区分超时与拒绝
+                PostTlsCnxnOutcome cnxnOutcome = exchangePostTlsCnxn(
+                        sslSocket, in, out,
+                        POST_TLS_INITIAL_READ_TIMEOUT_MS,
+                        POST_TLS_AFTER_SEND_READ_TIMEOUT_MS);
+                ReviveResult cnxnFailure = evaluatePostTlsCnxnOutcome(ctx, host, port, cnxnOutcome);
+                if (cnxnFailure != null) {
+                    return cnxnFailure;
                 }
-                if (postTls == null || postTls.cmd != A_CNXN) {
-                    ConfigManager.markWirelessAdbPaired(ctx, false);
-                    SelfDiagnostics.log("ADB_REVIVE", "TLS 1.3 handshake ok, peer closed on CNXN (unpaired key)");
-                    return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                            "端口 `" + host + ":" + port + "` TLSv1.3 握手成功，但本机 adbd 尚未授信 ShellMind 密钥（请重新用 6 位配对码完成一次无线调试配对）。");
-                }
-                ConfigManager.markWirelessAdbPaired(ctx, true);
+                sslSocket.setSoTimeout(5000);
             } else if (first.cmd == A_AUTH) {
                 if (first.arg0 != A_AUTH_TOKEN || first.payload.length == 0) {
                     return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
@@ -339,31 +531,41 @@ public class SelfAdbReviver {
                     byte[] pubPayload = encodeAndroidAdbPublicKeyPayload((RSAPublicKey) kp.getPublic());
                     sendPacket(out, A_AUTH, A_AUTH_RSAPUBLICKEY, 0, pubPayload);
                     int waitMs = interactiveKeyBind
-                            ? (int) Math.max(5000L, authWaitMs)
+                            ? (int) Math.max(INTERACTIVE_KEY_BIND_WAIT_MS, authWaitMs)
                             : (int) Math.max(1500L, Math.min(3500L, authWaitMs));
+                    SelfDiagnostics.log("ADB_REVIVE",
+                            "Port " + host + ":" + port + " requires RSA AUTH approval; waitMs=" + waitMs
+                                    + " interactive=" + interactiveKeyBind);
                     plain.setSoTimeout(waitMs);
                     authResp = readPacket(in);
                     plain.setSoTimeout(5000);
                 }
                 if (authResp == null || authResp.cmd != A_CNXN) {
                     return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
-                            "端口 `" + host + ":" + port + "` 处于 RSA 鉴权模式，请在屏幕弹出调试授权提示时勾选「一律允许」并确认。");
+                            "本机调试端口 `" + host + ":" + port + "` 处于 RSA 鉴权模式：请在屏幕弹出「允许 USB 调试吗？」弹窗时勾选「一律允许」并确认（勾选一次后拔线纯 4G 也可自动唤醒）。");
                 }
             } else if (first.cmd != A_CNXN) {
                 return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
                         "端口 `" + host + ":" + port + "` 返回未知 ADB 帧：0x" + Integer.toHexString(first.cmd));
             }
 
-            // 4. OPEN shell:<command> 并接收输出
+            // 4. OPEN shell:<command> 并接收输出（预留足够窗口接完 sm_shz_hub 驻留确认与日志首行）
             int localId = 1;
             String dest = "shell:" + shellCommand + "\0";
             sendPacket(out, A_OPEN, localId, 0, dest.getBytes(StandardCharsets.UTF_8));
 
             StringBuilder output = new StringBuilder();
-            long deadline = System.currentTimeMillis() + 3500;
+            long deadline = System.currentTimeMillis() + 5500L;
+            activeSocket.setSoTimeout(1500);
             while (System.currentTimeMillis() < deadline) {
-                AdbPacket p = readPacket(in);
-                if (p == null) break;
+                AdbPacket p;
+                try {
+                    p = readPacketStrict(in);
+                } catch (SocketTimeoutException ste) {
+                    continue;
+                } catch (IOException ioe) {
+                    break;
+                }
                 if (p.cmd == A_OKAY) {
                     continue;
                 } else if (p.cmd == A_WRTE) {
@@ -380,10 +582,13 @@ public class SelfAdbReviver {
             Thread.sleep(350);
             boolean alive = ShizukuCompatHub.isHubAlive();
             String protoLabel = usedTls ? "TLSv1.3 本地无线 ADB" : "本地 RSA ADB";
-            SelfDiagnostics.log("ADB_REVIVE", protoLabel + " shell exec finished " + host + ":" + port + " hubAlive=" + alive);
+            String trimmedOut = output.toString().trim();
+            SelfDiagnostics.log("ADB_REVIVE", protoLabel + " shell exec finished " + host + ":" + port
+                    + " hubAlive=" + alive
+                    + (trimmedOut.isEmpty() ? "" : " out=" + (trimmedOut.length() > 160 ? trimmedOut.substring(0, 160) : trimmedOut)));
             return new ReviveResult(true, port, true, alive,
                     (alive ? "脱机 " + protoLabel + " 唤醒成功！内置高权限服务 (uid=2000) 已上线。"
-                            : protoLabel + " 命令已投递到端口 `" + host + ":" + port + "`，输出：" + output.toString().trim()));
+                            : protoLabel + " 命令已投递到端口 `" + host + ":" + port + "`，输出：" + trimmedOut));
         } catch (Throwable e) {
             SelfDiagnostics.log("ADB_REVIVE", "ADB revive err " + host + ":" + port + " msg=" + e.getMessage());
             return new ReviveResult(true, port, false, ShizukuCompatHub.isHubAlive(),
@@ -449,7 +654,7 @@ public class SelfAdbReviver {
         return le;
     }
 
-    private static void sendPacket(OutputStream out, int cmd, int arg0, int arg1, byte[] payload) throws IOException {
+    static void sendPacket(OutputStream out, int cmd, int arg0, int arg1, byte[] payload) throws IOException {
         byte[] data = payload != null ? payload : new byte[0];
         int checksum = 0;
         for (byte b : data) checksum += (b & 0xff);
@@ -466,14 +671,10 @@ public class SelfAdbReviver {
         out.flush();
     }
 
-    private static AdbPacket readPacket(InputStream in) throws IOException {
+    private static AdbPacket readPacketStrict(InputStream in) throws IOException {
         byte[] hdrBytes = new byte[24];
         DataInputStream dis = new DataInputStream(in);
-        try {
-            dis.readFully(hdrBytes);
-        } catch (IOException e) {
-            return null;
-        }
+        dis.readFully(hdrBytes);
         ByteBuffer bb = ByteBuffer.wrap(hdrBytes).order(ByteOrder.LITTLE_ENDIAN);
         int cmd = bb.getInt();
         int arg0 = bb.getInt();
@@ -490,6 +691,14 @@ public class SelfAdbReviver {
             dis.readFully(payload);
         }
         return new AdbPacket(cmd, arg0, arg1, payload);
+    }
+
+    private static AdbPacket readPacket(InputStream in) throws IOException {
+        try {
+            return readPacketStrict(in);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     static SSLContext createTls13Context(KeyPair kp) throws Exception {

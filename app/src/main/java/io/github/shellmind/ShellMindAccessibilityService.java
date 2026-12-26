@@ -53,7 +53,8 @@ public class ShellMindAccessibilityService extends AccessibilityService {
 
     // Only true PIN/password/biometric payment modals block reading UI nodes
     private static final String[] PIN_ENTRY_KEYWORDS = {
-            "支付密码", "输入密码", "交易密码", "银行卡密码", "安全键盘", "指纹验证", "面容验证"
+            "支付密码", "输入密码", "交易密码", "银行卡密码", "安全键盘",
+            "指纹验证", "面容验证", "指纹支付", "面容支付"
     };
 
     // Fuzzy OCR guard: still blocks payment/PIN prompts even if JPEG 4:2:0 drops 1–2 chars (e.g. "请输入支密码").
@@ -1337,5 +1338,67 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         if (!accepted) return false;
         try { latch.await(clampedMs + 600, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
         return ok[0];
+    }
+
+    /**
+     * Android 11+ (API 30+) 无障碍原生主屏截帧兜底：无需 Shizuku 也可获取主屏画面用于本地离线中文 OCR。
+     */
+    public String takeMainDisplayScreenshotJpegBase64(int maxSide, int quality) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "";
+        }
+        if (scanSensitiveAcrossAllWindows() != null) {
+            return "";
+        }
+        int clampedSide = maxSide > 128 ? Math.min(1440, maxSide) : LocalOcrEngine.DEFAULT_MAX_LONG_SIDE_PX;
+        int clampedQ = quality >= 30 ? Math.min(95, quality) : 82;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] resultHolder = new String[]{""};
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, AppExecutors.io(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult screenshot) {
+                    android.hardware.HardwareBuffer hb = null;
+                    android.graphics.Bitmap hwBmp = null;
+                    android.graphics.Bitmap softBmp = null;
+                    try {
+                        hb = screenshot.getHardwareBuffer();
+                        android.graphics.ColorSpace cs = screenshot.getColorSpace();
+                        if (hb != null) {
+                            hwBmp = android.graphics.Bitmap.wrapHardwareBuffer(hb, cs);
+                            if (hwBmp != null) {
+                                softBmp = hwBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                                if (softBmp != null) {
+                                    resultHolder[0] = PrivilegeExecutor.encodeScaledBitmapToJpegBase64(
+                                            softBmp, clampedSide, clampedQ);
+                                    softBmp = null; // recycled inside encodeScaledBitmapToJpegBase64
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (softBmp != null) {
+                            try { softBmp.recycle(); } catch (Throwable ignored) {}
+                        }
+                        if (hwBmp != null) {
+                            try { hwBmp.recycle(); } catch (Throwable ignored) {}
+                        }
+                        if (hb != null) {
+                            try { hb.close(); } catch (Throwable ignored) {}
+                        }
+                        latch.countDown();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    latch.countDown();
+                }
+            });
+            latch.await(2600L, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            return "";
+        }
+        return resultHolder[0] != null ? resultHolder[0] : "";
     }
 }

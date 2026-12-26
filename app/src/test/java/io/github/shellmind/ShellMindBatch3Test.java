@@ -145,21 +145,31 @@ public class ShellMindBatch3Test {
             try (ServerSocket usbTunnel = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
                 int port = usbTunnel.getLocalPort();
                 Thread usbSrv = new Thread(() -> {
-                    try (Socket s = usbTunnel.accept()) {
-                        s.setSoTimeout(1500);
-                        byte[] body = new JSONObject()
-                                .put("ok", true)
-                                .put("latestSeq", 42)
-                                .put("desktopName", "USB-Tunnel-PC")
-                                .toString()
-                                .getBytes(StandardCharsets.UTF_8);
-                        String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                                + body.length + "\r\nConnection: close\r\n\r\n";
-                        OutputStream os = s.getOutputStream();
-                        os.write(hdr.getBytes(StandardCharsets.US_ASCII));
-                        os.write(body);
-                        os.flush();
-                    } catch (Throwable ignored) {}
+                    while (!usbTunnel.isClosed()) {
+                        try (Socket s = usbTunnel.accept()) {
+                            s.setSoTimeout(1500);
+                            java.io.BufferedReader br = new java.io.BufferedReader(
+                                    new java.io.InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+                            String line;
+                            while ((line = br.readLine()) != null && !line.isEmpty()) {
+                                // drain HTTP request headers cleanly before replying
+                            }
+                            byte[] body = new JSONObject()
+                                    .put("ok", true)
+                                    .put("latestSeq", 42)
+                                    .put("desktopName", "USB-Tunnel-PC")
+                                    .toString()
+                                    .getBytes(StandardCharsets.UTF_8);
+                            String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + body.length + "\r\nConnection: close\r\n\r\n";
+                            OutputStream os = s.getOutputStream();
+                            os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                            os.write(body);
+                            os.flush();
+                        } catch (Throwable ignored) {
+                            break;
+                        }
+                    }
                 });
                 usbSrv.setDaemon(true);
                 usbSrv.start();

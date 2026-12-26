@@ -307,15 +307,15 @@ public class ShellMindV401EngineTest {
 
         // 暗色模式下拉框资源已适配，防止暗色大白块
         String nightSpinner = readMainFile("res/drawable-night/bg_spinner_input.xml");
-        assertTrue(nightSpinner.contains("#1F2228"));
-        assertTrue(nightSpinner.contains("#272B33"));
+        assertTrue(nightSpinner.contains("#252B28"));
+        assertTrue(nightSpinner.contains("#2E3532"));
     }
 
     @Test
     public void v401UiAuditInvariantsAndZeroCrashColdStartChips() throws Exception {
-        // 1. 版本号升级至 4.2.0 (versionCode 35)
-        assertEquals("4.2.0", BuildConfig.VERSION_NAME);
-        assertEquals(35, BuildConfig.VERSION_CODE);
+        // 1. 版本号升级至 4.3.8 (versionCode 51)
+        assertEquals("4.3.8", BuildConfig.VERSION_NAME);
+        assertEquals(51, BuildConfig.VERSION_CODE);
 
         // 2. 远程通道名称默认回退
         assertEquals(RemoteWebChannelManager.DEFAULT_LABEL, MainActivity.resolveRemoteChannelLabel(null));
@@ -338,18 +338,35 @@ public class ShellMindV401EngineTest {
         assertEquals(Settings.ACTION_SETTINGS,
                 FastNluEngine.matchSystemSettingsTarget("帮我打开系统设置").action);
 
-        // 4. MainActivity & OnboardingWizard 弹窗主题统一、无假扫码相机、无旧 3.x 硬编码、全 Switch 染色
+        // 4. MainActivity & 拆分控制器 & OnboardingWizard 弹窗主题统一、无假扫码相机、无旧 3.x 硬编码、全 Switch 染色
         String mainSrc = readMainFile("java/io/github/shellmind/MainActivity.java");
         String wizSrc = readMainFile("java/io/github/shellmind/OnboardingWizard.java");
+        StringBuilder controllersBuf = new StringBuilder();
+        for (String ctrlName : Arrays.asList(
+                "WirelessPairingWizardDialog.java",
+                "PairConnectDialogController.java",
+                "AgentHostSwitcherDialog.java",
+                "ModelApiSettingsDialog.java",
+                "DesktopFilesBrowserDialog.java",
+                "MainDrawerController.java",
+                "PocketAndMemoryDialogController.java")) {
+            String cSrc = readMainFile("java/io/github/shellmind/" + ctrlName);
+            assertEquals("Extracted controller must never instantiate raw AlertDialog.Builder: " + ctrlName,
+                    0, countOccurrences(cSrc, "new AlertDialog.Builder("));
+            assertFalse("Extracted controller must have zero color emoji: " + ctrlName,
+                    MonoIcons.containsColorEmoji(cSrc));
+            controllersBuf.append(cSrc).append('\n');
+        }
+        String uiCombinedSrc = mainSrc + "\n" + controllersBuf;
 
         assertFalse("Fake camera scan button must be completely removed",
-                mainSrc.contains("INTENT_ACTION_STILL_IMAGE_CAMERA"));
+                uiCombinedSrc.contains("INTENT_ACTION_STILL_IMAGE_CAMERA"));
         assertFalse("Fake '扫码填网址' button must be removed",
-                mainSrc.contains("扫码填网址"));
+                uiCombinedSrc.contains("扫码填网址"));
         assertFalse("Legacy crane demo menu item must be removed from settings",
-                mainSrc.contains("模块吊装装配演示与恢复布局"));
+                uiCombinedSrc.contains("模块吊装装配演示与恢复布局"));
         assertFalse("Misleading fake bg permission copy must be removed",
-                mainSrc.contains("允许后台查看页面"));
+                uiCombinedSrc.contains("允许后台查看页面"));
 
         // MainActivity 除 createThemedDialogBuilder 内部外，不允许存在任何裸 new AlertDialog.Builder(
         int mainBuilderCount = countOccurrences(mainSrc, "new AlertDialog.Builder(");
@@ -359,37 +376,45 @@ public class ShellMindV401EngineTest {
         assertEquals("All OnboardingWizard AlertDialogs must go through createThemedDialogBuilder()",
                 1, wizBuilderCount);
 
-        // 每个 Switch 均调用 styleSwitch，防止暗色黑白反转
+        // 每个 Switch 均调用 styleSwitch，防止暗色黑白反转（v4.3.4 清除不可达旧 DoctorTab 后剩余 4 个活跃 Switch）
         int switchNewCount = countOccurrences(mainSrc, "new Switch(");
         int styleSwitchCallCount = countOccurrences(mainSrc, "styleSwitch(") - 1; // 减去方法声明本身
-        assertTrue("Expected at least 6 Switches in MainActivity", switchNewCount >= 6);
+        assertTrue("Expected at least 4 Switches in MainActivity", switchNewCount >= 4);
         assertEquals("Every Switch in MainActivity must call styleSwitch()",
                 switchNewCount, styleSwitchCallCount);
 
-        // 关键 4.0.1 交互入口守卫
-        assertTrue(mainSrc.contains("showWirelessPairingStepWizard("));
-        assertTrue(mainSrc.contains("WirelessAdbPairer.launchSplitScreenPairing("));
-        assertTrue(mainSrc.contains("showNeedWifiForLanPairingDialog("));
-        assertTrue(mainSrc.contains("showBackupManageDialog("));
-        assertTrue(mainSrc.contains("onNeedAiSetupPrompt("));
-        assertTrue(mainSrc.contains("HarnessSessionStore.createOrReuseEmptySession("));
-        assertTrue(mainSrc.contains("HarnessSessionStore.matchesQuery("));
-        assertTrue(mainSrc.contains("openDeveloperOptionsWithGuide("));
-        assertTrue(mainSrc.contains("\"开启悬浮窗\""));
-        assertTrue(mainSrc.contains("\"允许麦克风\""));
-        assertTrue(mainSrc.contains("\"通知读取\""));
-        assertTrue(mainSrc.contains("\"勿扰权限\""));
-        assertTrue(mainSrc.contains("styleThemedSpinner("));
-        assertTrue(mainSrc.contains("createThemedSingleChoiceAdapter("));
+        // 关键 4.0.1 交互入口守卫（涵盖 MainActivity 及其拆出的独立控制器）
+        assertTrue(uiCombinedSrc.contains("showWirelessPairingStepWizard("));
+        assertTrue(uiCombinedSrc.contains("WirelessAdbPairer.launchSplitScreenPairing("));
+        assertTrue(uiCombinedSrc.contains("showNeedWifiForLanPairingDialog("));
+        assertTrue(uiCombinedSrc.contains("showBackupManageDialog("));
+        assertTrue(uiCombinedSrc.contains("onNeedAiSetupPrompt("));
+        assertTrue(uiCombinedSrc.contains("HarnessSessionStore.createOrReuseEmptySession("));
+        assertTrue(uiCombinedSrc.contains("HarnessSessionStore.matchesQuery("));
+        assertTrue(uiCombinedSrc.contains("openDeveloperOptionsWithGuide("));
+        assertTrue(uiCombinedSrc.contains("\"开启悬浮窗\""));
+        assertTrue(uiCombinedSrc.contains("\"允许麦克风\""));
+        assertTrue(uiCombinedSrc.contains("\"通知读取\""));
+        assertTrue(uiCombinedSrc.contains("\"勿扰权限\""));
+        assertTrue(uiCombinedSrc.contains("styleThemedSpinner("));
+        assertTrue(uiCombinedSrc.contains("createThemedSingleChoiceAdapter("));
         assertFalse("OnboardingWizard must have zero color emoji", MonoIcons.containsColorEmoji(wizSrc));
 
-        // 5. CHANGELOG 与在线演示页同步至 4.2.0 且零彩色 emoji
+        // 5. CHANGELOG 与在线演示页同步至 4.3.8 且零彩色 emoji
         String changelog = readRepoFile("CHANGELOG.md");
         String demoHtml = readRepoFile("docs/demo/index.html");
         assertTrue(changelog.contains("## [4.0.1]"));
         assertTrue(changelog.contains("## [4.1.0]"));
-        assertTrue(changelog.contains("## [4.2.0]"));
-        assertTrue(demoHtml.contains("ShellMind v4.2.0"));
+        assertTrue(changelog.contains("## [4.2.7]"));
+        assertTrue(changelog.contains("## [4.3.0]"));
+        assertTrue(changelog.contains("## [4.3.1]"));
+        assertTrue(changelog.contains("## [4.3.2]"));
+        assertTrue(changelog.contains("## [4.3.3]"));
+        assertTrue(changelog.contains("## [4.3.4]"));
+        assertTrue(changelog.contains("## [4.3.5]"));
+        assertTrue(changelog.contains("## [4.3.7]"));
+        assertTrue(changelog.contains("## v4.3.8") || changelog.contains("## [4.3.8]"));
+        assertTrue(demoHtml.contains("ShellMind v4.3.8"));
         assertFalse("docs/demo/index.html must contain zero color emoji", MonoIcons.containsColorEmoji(demoHtml));
     }
 

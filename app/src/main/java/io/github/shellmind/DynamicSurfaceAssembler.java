@@ -49,7 +49,7 @@ public final class DynamicSurfaceAssembler {
         STEALTH(MODULE_STEALTH, "银行与游戏隐身", "1 级一键真隐身，2 级进银行和游戏自动隐身"),
         POCKET(MODULE_POCKET, "临时备忘", "取件码与临时待办，点圈即标完成"),
         CONNECT(MODULE_CONNECT, "电脑直连", "同 Wi-Fi / 热点 / USB 局域网直连家里电脑"),
-        BG_DISPLAY(MODULE_BG_DISPLAY, "后台副屏", "不可见小屏静默查软件，不抢当前主屏"),
+        BG_DISPLAY(MODULE_BG_DISPLAY, "后台副屏", "不可见小屏静默查软件，激活后拔线切 4G/5G 照常运行"),
         MEMORY(MODULE_MEMORY, "我的记忆", "我记住的习惯与电脑同步记忆卡片");
 
         public final String id;
@@ -549,23 +549,23 @@ public final class DynamicSurfaceAssembler {
                 case REMOTE:
                     gate = snap.remoteEngineGate;
                     statusSummary = snap.remoteEngineOnline
-                            ? ("远程加密直连在线 · " + (!snap.activeHostName.isEmpty() ? snap.activeHostName : "我的电脑"))
+                            ? ("已连上电脑 · " + (!snap.activeHostName.isEmpty() ? snap.activeHostName : "我的电脑"))
                             : (snap.remoteEngineConfigured
-                                    ? ("已配置远程引擎 · " + (!snap.activeHostName.isEmpty() ? snap.activeHostName : "点此连接"))
-                                    : "支持 4G/5G 远程加密直连电脑，不依赖 Wi-Fi");
+                                    ? ("已保存电脑 · " + (!snap.activeHostName.isEmpty() ? snap.activeHostName : "点此连接"))
+                                    : "出门用 4G/5G 也能安全连上电脑");
                     break;
                 case STEALTH:
-                    gate = ConnectionStateEngine.CapabilityGate.ready("1 级手动一键真隐身随时可用");
+                    gate = ConnectionStateEngine.CapabilityGate.ready("手动一键隐身随时可用");
                     secondaryGate = snap.autoStealthGate;
                     statusSummary = level1StealthActive
-                            ? "手动隐身：已开启 · 点此退出"
-                            : "手动隐身：未开启 · 随时一键生效";
+                            ? "手动隐身：已开启 · 点此恢复"
+                            : "手动隐身：未开启 · 点一下随时隐藏";
                     if (snap.autoStealthGate.isReady()) {
                         secondarySummary = level2AutoSwitchEnabled
-                                ? "2 级银行与游戏自动隐身：已开启守护"
-                                : "2 级使用情况权限已授权 · 可随时开启自动隐身";
+                                ? "打开银行或游戏时自动隐身：已开启"
+                                : "系统权限已就绪 · 打开银行或游戏时可自动隐藏";
                     } else {
-                        secondarySummary = "2 级自动隐身未授权「使用情况访问」，点「去开启」后自动生效";
+                        secondarySummary = "开启「使用情况访问」后，打开银行或游戏时会自动隐藏";
                     }
                     break;
                 case POCKET:
@@ -601,7 +601,7 @@ public final class DynamicSurfaceAssembler {
                 case BG_DISPLAY:
                     gate = snap.bgRelayGate;
                     statusSummary = snap.bgDisplayReady
-                            ? "后台副屏已就绪，可静默在后台查软件"
+                            ? "后台副屏已就绪，拔线或切 4G/5G 均可静默查软件"
                             : ("尚未激活（前置就绪 " + snap.wirelessPairReadyStepsCount() + "/3 关）");
                     break;
                 case MEMORY:

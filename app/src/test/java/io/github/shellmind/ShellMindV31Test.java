@@ -92,7 +92,7 @@ public class ShellMindV31Test {
         MockBridge bridge = new MockBridge();
         try (ServerSocket blocker = new ServerSocket()) {
             blocker.setReuseAddress(false);
-            blocker.bind(new InetSocketAddress("0.0.0.0", 0));
+            blocker.bind(new InetSocketAddress("127.0.0.1", 0));
             int busyPort = blocker.getLocalPort();
 
             MobileCompanionServer server = new MobileCompanionServer(busyPort, false, bridge);

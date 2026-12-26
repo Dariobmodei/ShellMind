@@ -48,6 +48,7 @@ public final class ExoHostProfileStore {
         public final String selectedAgentHostName;
         public final String lastActiveChannel;
         public final long lastOnlineAtMs;
+        public final String customFrpUrl;
 
         public HostProfile(
                 String hostId,
@@ -61,7 +62,7 @@ public final class ExoHostProfileStore {
                 String selectedAgentHostId
         ) {
             this(hostId, hostName, usbUrl, lanUrls, remoteUrls, token, e2eeKey, keyId,
-                    selectedAgentHostId, resolveDefaultAgentLabel(selectedAgentHostId), CHANNEL_OFFLINE, 0L);
+                    selectedAgentHostId, resolveDefaultAgentLabel(selectedAgentHostId), CHANNEL_OFFLINE, 0L, "");
         }
 
         public HostProfile(
@@ -78,16 +79,42 @@ public final class ExoHostProfileStore {
                 String lastActiveChannel,
                 long lastOnlineAtMs
         ) {
+            this(hostId, hostName, usbUrl, lanUrls, remoteUrls, token, e2eeKey, keyId,
+                    selectedAgentHostId, selectedAgentHostName, lastActiveChannel, lastOnlineAtMs, "");
+        }
+
+        public HostProfile(
+                String hostId,
+                String hostName,
+                String usbUrl,
+                List<String> lanUrls,
+                List<String> remoteUrls,
+                String token,
+                String e2eeKey,
+                String keyId,
+                String selectedAgentHostId,
+                String selectedAgentHostName,
+                String lastActiveChannel,
+                long lastOnlineAtMs,
+                String customFrpUrl
+        ) {
             String cleanId = hostId != null ? hostId.trim() : "";
             this.hostId = cleanId.isEmpty() ? ("host-" + UUID.randomUUID().toString().substring(0, 8)) : cleanId;
             String cleanName = hostName != null ? MonoIcons.stripColorEmoji(hostName).trim() : "";
             this.hostName = cleanName.isEmpty() ? DEFAULT_HOST_NAME : cleanName;
             this.usbUrl = normalizeUsbUrl(usbUrl);
-            this.lanUrls = Collections.unmodifiableList(dedupeNormalizedUrls(lanUrls, false));
-            this.remoteUrls = Collections.unmodifiableList(dedupeNormalizedUrls(remoteUrls, true));
             this.token = token != null ? token.trim() : "";
             this.e2eeKey = e2eeKey != null ? e2eeKey.trim() : "";
             this.keyId = keyId != null ? keyId.trim().toLowerCase(Locale.ROOT) : "";
+            boolean allowPublicFrp = ExoE2eeCrypto.isValidKeyBase64(this.e2eeKey)
+                    && ExoE2eeCrypto.isValidKeyId(this.keyId);
+            String normCustomFrp = normalizeCustomFrpUrl(customFrpUrl, allowPublicFrp);
+            this.customFrpUrl = normCustomFrp;
+            this.lanUrls = Collections.unmodifiableList(dedupeNormalizedUrls(lanUrls, false, false));
+            List<String> mergedRemoteRaw = new ArrayList<>();
+            if (!normCustomFrp.isEmpty()) mergedRemoteRaw.add(normCustomFrp);
+            if (remoteUrls != null) mergedRemoteRaw.addAll(remoteUrls);
+            this.remoteUrls = Collections.unmodifiableList(dedupeNormalizedUrls(mergedRemoteRaw, true, allowPublicFrp));
             String cleanAgentId = selectedAgentHostId != null ? selectedAgentHostId.trim() : "";
             this.selectedAgentHostId = cleanAgentId.isEmpty() ? DEFAULT_AGENT_HOST_ID : cleanAgentId;
             String cleanAgentName = selectedAgentHostName != null
@@ -116,6 +143,17 @@ public final class ExoHostProfileStore {
             return !token.isEmpty();
         }
 
+        /** A stable display label derived only from the public computer ID. */
+        public String shortLabel() {
+            return "#"+UUID.nameUUIDFromBytes(("computer-label\n"+hostId)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().substring(0,6).toUpperCase(Locale.ROOT);
+        }
+        public String identityLabel() { return shortLabel()+" · "+hostName; }
+        boolean samePair(HostProfile other) {
+            return other!=null && hostId.equals(other.hostId) && keyId.equalsIgnoreCase(other.keyId)
+                    && token.equals(other.token) && e2eeKey.equals(other.e2eeKey);
+        }
+
         public boolean hasE2ee() {
             return ExoE2eeCrypto.isValidKeyBase64(e2eeKey) && ExoE2eeCrypto.isValidKeyId(keyId);
         }
@@ -132,11 +170,27 @@ public final class ExoHostProfileStore {
             return remoteUrls.isEmpty() ? "" : remoteUrls.get(0);
         }
 
+        public boolean hasFrpRemote() {
+            if (!customFrpUrl.isEmpty()) return true;
+            for (String u : remoteUrls) {
+                if (ExoE2eeCrypto.isFrpPublicEndpoint(u)) return true;
+            }
+            return false;
+        }
+
+        public String primaryFrpUrl() {
+            if (!customFrpUrl.isEmpty()) return customFrpUrl;
+            for (String u : remoteUrls) {
+                if (ExoE2eeCrypto.isFrpPublicEndpoint(u)) return u;
+            }
+            return "";
+        }
+
         public String channelDisplayLabel() {
-            if (CHANNEL_USB.equals(lastActiveChannel)) return "USB 有线";
-            if (CHANNEL_LAN.equals(lastActiveChannel)) return "局域网直连";
-            if (CHANNEL_REMOTE.equals(lastActiveChannel)) return "远程加密直连";
-            return "暂未连上";
+            if (CHANNEL_USB.equals(lastActiveChannel)) return "数据线已连";
+            if (CHANNEL_LAN.equals(lastActiveChannel)) return "局域网已连";
+            if (CHANNEL_REMOTE.equals(lastActiveChannel)) return "远程已连";
+            return "暂未连接";
         }
 
         public HostProfile withSelectedAgentHost(String agentHostId, String agentHostName) {
@@ -151,7 +205,7 @@ public final class ExoHostProfileStore {
             return new HostProfile(
                     hostId, hostName, usbUrl, lanUrls, remoteUrls,
                     token, e2eeKey, keyId,
-                    cleanId, effectiveName, lastActiveChannel, lastOnlineAtMs);
+                    cleanId, effectiveName, lastActiveChannel, lastOnlineAtMs, customFrpUrl);
         }
 
         public HostProfile withChannelStatus(String channel, long onlineAtMs) {
@@ -159,7 +213,27 @@ public final class ExoHostProfileStore {
                     hostId, hostName, usbUrl, lanUrls, remoteUrls,
                     token, e2eeKey, keyId,
                     selectedAgentHostId, selectedAgentHostName,
-                    channel, onlineAtMs > 0L ? onlineAtMs : lastOnlineAtMs);
+                    channel, onlineAtMs > 0L ? onlineAtMs : lastOnlineAtMs, customFrpUrl);
+        }
+
+        public HostProfile withCustomFrpUrl(String rawFrpUrl) {
+            String cleanRaw = rawFrpUrl != null ? rawFrpUrl.trim() : "";
+            String nextFrp = cleanRaw.isEmpty()
+                    ? ""
+                    : normalizeCustomFrpUrl(cleanRaw, hasE2ee());
+            List<String> nextRemote = new ArrayList<>();
+            if (!nextFrp.isEmpty()) {
+                nextRemote.add(nextFrp);
+            }
+            for (String u : remoteUrls) {
+                if (!customFrpUrl.isEmpty() && customFrpUrl.equals(u)) continue;
+                if (!nextRemote.contains(u)) nextRemote.add(u);
+            }
+            return new HostProfile(
+                    hostId, hostName, usbUrl, lanUrls, nextRemote,
+                    token, e2eeKey, keyId,
+                    selectedAgentHostId, selectedAgentHostName,
+                    lastActiveChannel, lastOnlineAtMs, nextFrp);
         }
 
         public HostProfile mergeWith(HostProfile incoming) {
@@ -174,6 +248,7 @@ public final class ExoHostProfileStore {
             String nextToken = !incoming.token.isEmpty() ? incoming.token : token;
             String nextKey = !incoming.e2eeKey.isEmpty() ? incoming.e2eeKey : e2eeKey;
             String nextKeyId = !incoming.keyId.isEmpty() ? incoming.keyId : keyId;
+            String nextCustomFrp = !incoming.customFrpUrl.isEmpty() ? incoming.customFrpUrl : customFrpUrl;
             String nextAgentId = !DEFAULT_AGENT_HOST_ID.equals(incoming.selectedAgentHostId)
                     ? incoming.selectedAgentHostId : selectedAgentHostId;
             String nextAgentName;
@@ -194,7 +269,7 @@ public final class ExoHostProfileStore {
             return new HostProfile(
                     hostId, nextName, nextUsb, mergedLan, mergedRemote,
                     nextToken, nextKey, nextKeyId,
-                    nextAgentId, nextAgentName, nextChannel, nextOnline);
+                    nextAgentId, nextAgentName, nextChannel, nextOnline, nextCustomFrp);
         }
 
         public JSONObject toJson() {
@@ -212,6 +287,7 @@ public final class ExoHostProfileStore {
                 obj.put("selectedAgentHostName", selectedAgentHostName);
                 obj.put("lastActiveChannel", lastActiveChannel);
                 obj.put("lastOnlineAtMs", lastOnlineAtMs);
+                if (!customFrpUrl.isEmpty()) obj.put("customFrpUrl", customFrpUrl);
             } catch (Throwable ignored) {}
             return obj;
         }
@@ -232,20 +308,137 @@ public final class ExoHostProfileStore {
                     obj.optString("selectedAgentHostId", DEFAULT_AGENT_HOST_ID),
                     obj.optString("selectedAgentHostName", ""),
                     obj.optString("lastActiveChannel", CHANNEL_OFFLINE),
-                    obj.optLong("lastOnlineAtMs", 0L)
+                    obj.optLong("lastOnlineAtMs", 0L),
+                    obj.optString("customFrpUrl", "")
             );
         }
     }
 
     private ExoHostProfileStore() {}
 
+    private static boolean isConcreteHostName(String name) {
+        if (name == null) return false;
+        String s = name.trim();
+        return !s.isEmpty()
+                && !DEFAULT_HOST_NAME.equals(s)
+                && !"有线连接电脑".equals(s)
+                && !"本地电脑".equals(s);
+    }
+
+    private static boolean isLegacyOrSyntheticHostId(String hostId) {
+        if (hostId == null) return true;
+        String id = hostId.trim().toLowerCase(Locale.ROOT);
+        return id.isEmpty() || "legacy-default".equals(id) || "usb-direct".equals(id);
+    }
+
+    /** A repeated endpoint or display name is not proof of a paired computer. */
+    static boolean isSamePhysicalHost(HostProfile a, HostProfile b) {
+        if (a == null || b == null) return false;
+        if (a.hostId.equals(b.hostId)) return true;
+        if (a.hasE2ee() && b.hasE2ee())
+            return a.keyId.equalsIgnoreCase(b.keyId) && a.e2eeKey.equals(b.e2eeKey);
+        return isConcreteHostName(a.hostName) && a.hostName.equalsIgnoreCase(b.hostName);
+    }
+
+    private static int hostPrimaryScore(HostProfile p, String preferredActiveHostId) {
+        int score = 0;
+        if (p.hasE2ee()) score += 40;
+        if (!isLegacyOrSyntheticHostId(p.hostId)) score += 20;
+        if (!p.customFrpUrl.isEmpty()) score += 10;
+        if (preferredActiveHostId != null && preferredActiveHostId.equals(p.hostId)) score += 8;
+        if (p.lastOnlineAtMs > 0L) score += 5;
+        return score;
+    }
+
+    static final class DedupeResult {
+        final List<HostProfile> hosts;
+        final String resolvedActiveHostId;
+        final boolean changed;
+
+        DedupeResult(List<HostProfile> hosts, String resolvedActiveHostId, boolean changed) {
+            this.hosts = hosts;
+            this.resolvedActiveHostId = resolvedActiveHostId;
+            this.changed = changed;
+        }
+    }
+
+    private static HostProfile mergePreservingPrimary(HostProfile primary, HostProfile secondary) {
+        return mergePreservingPrimary(primary, secondary, false);
+    }
+
+    private static HostProfile mergePreservingPrimary(
+            HostProfile primary, HostProfile secondary, boolean preferSecondaryUrlsFirst) {
+        if (secondary == null) return primary;
+        if (primary == null) return secondary;
+        // 以 secondary 为底、primary 作为高信任方覆盖核心身份与加密凭据，再确保 hostId 严格保留 primary.hostId
+        HostProfile m = secondary.mergeWith(primary);
+        List<String> finalLan = m.lanUrls;
+        List<String> finalRemote = m.remoteUrls;
+        if (preferSecondaryUrlsFirst) {
+            List<String> lanFirst = new ArrayList<>(secondary.lanUrls);
+            lanFirst.addAll(primary.lanUrls);
+            finalLan = lanFirst;
+            List<String> remFirst = new ArrayList<>(secondary.remoteUrls);
+            remFirst.addAll(primary.remoteUrls);
+            finalRemote = remFirst;
+        }
+        return new HostProfile(
+                primary.hostId, m.hostName, m.usbUrl, finalLan, finalRemote,
+                m.token, m.e2eeKey, m.keyId,
+                m.selectedAgentHostId, m.selectedAgentHostName,
+                m.lastActiveChannel, m.lastOnlineAtMs, m.customFrpUrl);
+    }
+
     /**
-     * 列出全部已保存电脑主机（首次调用自动从旧版单机 ConfigManager 无损迁移）。
+     * 无损合并指向同一台物理电脑的重复档案，保留更可靠的主 hostId 并自动迁移 activeHostId。
+     */
+    static DedupeResult deduplicateHosts(List<HostProfile> raw, String preferredActiveHostId) {
+        List<HostProfile> result = new ArrayList<>();
+        String activeId = preferredActiveHostId != null ? preferredActiveHostId.trim() : "";
+        boolean changed = false;
+        if (raw == null || raw.isEmpty()) {
+            return new DedupeResult(result, activeId, false);
+        }
+        for (HostProfile incoming : raw) {
+            if (incoming == null) {
+                changed = true;
+                continue;
+            }
+            int matchIdx = -1;
+            for (int i = 0; i < result.size(); i++) {
+                if (isSamePhysicalHost(result.get(i), incoming)) {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            if (matchIdx < 0) {
+                result.add(incoming);
+            } else {
+                changed = true;
+                HostProfile existing = result.get(matchIdx);
+                int existScore = hostPrimaryScore(existing, activeId);
+                int incScore = hostPrimaryScore(incoming, activeId);
+                HostProfile primary = (incScore > existScore
+                        || (incScore == existScore && incoming.lastOnlineAtMs > existing.lastOnlineAtMs))
+                        ? incoming : existing;
+                HostProfile secondary = (primary == incoming) ? existing : incoming;
+                HostProfile merged = mergePreservingPrimary(primary, secondary);
+                result.set(matchIdx, merged);
+                if (!activeId.isEmpty() && activeId.equals(secondary.hostId)) {
+                    activeId = merged.hostId;
+                }
+            }
+        }
+        return new DedupeResult(result, activeId, changed);
+    }
+
+    /**
+     * 列出全部已保存电脑主机（首次调用自动从旧版单机 ConfigManager 无损迁移，并自动合并重复同名分身）。
      */
     public static synchronized List<HostProfile> listHosts(Context ctx) {
         if (ctx == null) return Collections.emptyList();
         ensureLegacyMigratedLocked(ctx);
-        return Collections.unmodifiableList(loadRawListLocked(ctx));
+        return Collections.unmodifiableList(loadAndHealListLocked(ctx));
     }
 
     /**
@@ -254,7 +447,7 @@ public final class ExoHostProfileStore {
     public static synchronized HostProfile getActiveHost(Context ctx) {
         if (ctx == null) return null;
         ensureLegacyMigratedLocked(ctx);
-        List<HostProfile> all = loadRawListLocked(ctx);
+        List<HostProfile> all = loadAndHealListLocked(ctx);
         if (all.isEmpty()) return null;
         SharedPreferences sp = ConfigManager.prefs(ctx);
         String activeId = sp != null ? sp.getString(PREF_ACTIVE_HOST_ID, "").trim() : "";
@@ -293,17 +486,19 @@ public final class ExoHostProfileStore {
     }
 
     /**
-     * 新增或按 hostId 合并更新电脑主机，并可选立即切换为当前活跃主机。
+     * 新增或按物理电脑身份合并更新电脑主机，并可选立即切换为当前活跃主机。
      */
     public static synchronized HostProfile upsertHost(Context ctx, HostProfile profile, boolean makeActive) {
         if (ctx == null || profile == null) return null;
         ensureLegacyMigratedLocked(ctx);
-        List<HostProfile> list = loadRawListLocked(ctx);
+        SharedPreferences sp = ConfigManager.prefs(ctx);
+        String curActiveId = sp != null ? sp.getString(PREF_ACTIVE_HOST_ID, "").trim() : "";
+        List<HostProfile> list = loadAndHealListLocked(ctx);
 
         int existingIdx = -1;
         for (int i = 0; i < list.size(); i++) {
             HostProfile cur = list.get(i);
-            if (cur.hostId.equals(profile.hostId)) {
+            if (isSamePhysicalHost(cur, profile)) {
                 existingIdx = i;
                 break;
             }
@@ -311,20 +506,40 @@ public final class ExoHostProfileStore {
 
         HostProfile saved;
         if (existingIdx >= 0) {
-            saved = list.get(existingIdx).mergeWith(profile);
+            HostProfile existing = list.get(existingIdx);
+            int existScore = hostPrimaryScore(existing, curActiveId);
+            int incScore = hostPrimaryScore(profile, curActiveId);
+            if (incScore >= existScore) {
+                saved = mergePreservingPrimary(profile, existing, false);
+            } else {
+                saved = mergePreservingPrimary(existing, profile, true);
+            }
             list.set(existingIdx, saved);
         } else {
             saved = profile;
             list.add(saved);
         }
 
+        DedupeResult deduped = deduplicateHosts(list, makeActive ? saved.hostId : curActiveId);
+        list = deduped.hosts;
+        for (HostProfile p : list) {
+            if (isSamePhysicalHost(p, saved)) {
+                saved = p;
+                break;
+            }
+        }
+
         saveRawListLocked(ctx, list);
-        SharedPreferences sp = ConfigManager.prefs(ctx);
         boolean shouldActivate = makeActive || list.size() == 1
+                || deduped.resolvedActiveHostId.isEmpty()
                 || (sp != null && sp.getString(PREF_ACTIVE_HOST_ID, "").trim().isEmpty());
         if (shouldActivate && sp != null) {
+            ExoStreamHub.ExplicitTarget selected = ExoStreamHub.explicitTarget();
+            if (selected!=null && !saved.hostId.equals(selected.computerId)) ExoStreamHub.clearExplicitTargetSession();
             sp.edit().putString(PREF_ACTIVE_HOST_ID, saved.hostId).apply();
             mirrorActiveHostToLegacyConfig(ctx, saved);
+        } else if (sp != null && !deduped.resolvedActiveHostId.equals(curActiveId)) {
+            sp.edit().putString(PREF_ACTIVE_HOST_ID, deduped.resolvedActiveHostId).apply();
         }
         return saved;
     }
@@ -365,6 +580,8 @@ public final class ExoHostProfileStore {
         List<HostProfile> list = loadRawListLocked(ctx);
         for (HostProfile p : list) {
             if (target.equals(p.hostId)) {
+                ExoStreamHub.ExplicitTarget targetSession = ExoStreamHub.explicitTarget();
+                if (targetSession != null && !targetSession.computerId.equals(target)) ExoStreamHub.clearExplicitTargetSession();
                 SharedPreferences sp = ConfigManager.prefs(ctx);
                 if (sp != null) {
                     sp.edit().putString(PREF_ACTIVE_HOST_ID, p.hostId).apply();
@@ -387,6 +604,7 @@ public final class ExoHostProfileStore {
         boolean removed = false;
         for (int i = list.size() - 1; i >= 0; i--) {
             if (target.equals(list.get(i).hostId)) {
+                TurnReplyAlerts.forget(ctx,list.get(i));
                 list.remove(i);
                 removed = true;
             }
@@ -398,13 +616,18 @@ public final class ExoHostProfileStore {
         if (sp != null) {
             String activeId = sp.getString(PREF_ACTIVE_HOST_ID, "").trim();
             if (target.equals(activeId)) {
+                ExoStreamHub.clearExplicitTargetSession();
                 if (list.isEmpty()) {
                     sp.edit().putString(PREF_ACTIVE_HOST_ID, "").apply();
                     ConfigManager.clearExoPairing(ctx);
+                    ExoStreamHub.stopQuietly();
+                    RemoteRelayCommandPoller.stopQuietly();
                 } else {
                     HostProfile next = list.get(0);
                     sp.edit().putString(PREF_ACTIVE_HOST_ID, next.hostId).apply();
                     mirrorActiveHostToLegacyConfig(ctx, next);
+                    RemoteRelayCommandPoller.ensureSyncedWithHostState(ctx);
+                    ExoStreamHub.ensureSyncedWithHostState(ctx);
                 }
             }
         }
@@ -425,9 +648,45 @@ public final class ExoHostProfileStore {
         for (int i = 0; i < list.size(); i++) {
             HostProfile cur = list.get(i);
             if (targetId.equals(cur.hostId)) {
+                if (!cur.selectedAgentHostId.equals(agentHostId)) {
+                    ExoStreamHub.ExplicitTarget selected = ExoStreamHub.explicitTarget();
+                    if (selected != null && selected.computerId.equals(targetId)) ExoStreamHub.clearExplicitTargetSession();
+                }
                 HostProfile updated = cur.withSelectedAgentHost(agentHostId, agentHostName);
                 list.set(i, updated);
                 saveRawListLocked(ctx, list);
+                return updated;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 更新指定主机的「自建公网中转地址（如阿里云 frp）」：
+     * 完整保留已配对的 E2EE 密钥、Token、局域网与 USB 地址零丢失；传入空字符串可清除自定义公网地址。
+     */
+    public static synchronized HostProfile updateHostCustomFrpUrl(
+            Context ctx, String hostId, String rawFrpUrl) {
+        if (ctx == null) return null;
+        ensureLegacyMigratedLocked(ctx);
+        List<HostProfile> list = loadRawListLocked(ctx);
+        if (list.isEmpty()) return null;
+        String targetId = (hostId != null && !hostId.trim().isEmpty()) ? hostId.trim() : "";
+        if (targetId.isEmpty()) {
+            HostProfile active = getActiveHost(ctx);
+            targetId = active != null ? active.hostId : list.get(0).hostId;
+        }
+        for (int i = 0; i < list.size(); i++) {
+            HostProfile cur = list.get(i);
+            if (targetId.equals(cur.hostId)) {
+                HostProfile updated = cur.withCustomFrpUrl(rawFrpUrl);
+                list.set(i, updated);
+                saveRawListLocked(ctx, list);
+                SharedPreferences sp = ConfigManager.prefs(ctx);
+                String activeId = sp != null ? sp.getString(PREF_ACTIVE_HOST_ID, "").trim() : "";
+                if (targetId.equals(activeId)) {
+                    mirrorActiveHostToLegacyConfig(ctx, updated);
+                }
                 return updated;
             }
         }
@@ -574,6 +833,21 @@ public final class ExoHostProfileStore {
         }
     }
 
+    private static List<HostProfile> loadAndHealListLocked(Context ctx) {
+        List<HostProfile> raw = loadRawListLocked(ctx);
+        if (raw.size() <= 1) return raw;
+        SharedPreferences sp = ConfigManager.prefs(ctx);
+        String activeId = sp != null ? sp.getString(PREF_ACTIVE_HOST_ID, "").trim() : "";
+        DedupeResult deduped = deduplicateHosts(raw, activeId);
+        if (deduped.changed) {
+            saveRawListLocked(ctx, deduped.hosts);
+            if (sp != null && !deduped.resolvedActiveHostId.equals(activeId)) {
+                sp.edit().putString(PREF_ACTIVE_HOST_ID, deduped.resolvedActiveHostId).apply();
+            }
+        }
+        return deduped.hosts;
+    }
+
     private static List<HostProfile> loadRawListLocked(Context ctx) {
         List<HostProfile> out = new ArrayList<>();
         SharedPreferences sp = ConfigManager.prefs(ctx);
@@ -632,12 +906,22 @@ public final class ExoHostProfileStore {
         return (!norm.isEmpty() && ConfigManager.isUsbLoopbackUrl(norm)) ? norm : "";
     }
 
-    private static List<String> dedupeNormalizedUrls(List<String> rawList, boolean remoteBucket) {
+    private static String normalizeCustomFrpUrl(String raw, boolean allowPublicFrp) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String norm = allowPublicFrp
+                ? ExoE2eeCrypto.normalizeFrpRemoteOriginOrBase(raw)
+                : ExoE2eeCrypto.normalizeEngineOriginOrBase(raw);
+        return (!norm.isEmpty() && !ConfigManager.isUsbLoopbackUrl(norm)) ? norm : "";
+    }
+
+    private static List<String> dedupeNormalizedUrls(List<String> rawList, boolean remoteBucket, boolean allowPublicFrp) {
         Set<String> set = new LinkedHashSet<>();
         if (rawList != null) {
             for (String u : rawList) {
                 if (u == null || u.trim().isEmpty()) continue;
-                String norm = ExoE2eeCrypto.normalizeEngineOriginOrBase(u);
+                String norm = (remoteBucket && allowPublicFrp)
+                        ? ExoE2eeCrypto.normalizeFrpRemoteOriginOrBase(u)
+                        : ExoE2eeCrypto.normalizeEngineOriginOrBase(u);
                 if (norm.isEmpty()) continue;
                 if (ConfigManager.isUsbLoopbackUrl(norm)) continue;
                 set.add(norm);

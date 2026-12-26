@@ -741,11 +741,11 @@ public class ShellMindV420NativeEngineTest {
                 manifest.contains("android:scheme=\"exo\"") && manifest.contains("android:host=\"pair\""));
 
         String mainSrc = readMainFile("java/io/github/shellmind/MainActivity.java");
-        int connStart = mainSrc.indexOf("private void showPairConnectDialog()");
-        assertTrue("showPairConnectDialog must exist", connStart > 0);
-        int connEnd = mainSrc.indexOf("private void buildPlusSheet()", connStart);
-        assertTrue("buildPlusSheet must follow showPairConnectDialog", connEnd > connStart);
-        String connBody = mainSrc.substring(connStart, connEnd);
+        String pairCtrlSrc = readMainFile("java/io/github/shellmind/PairConnectDialogController.java");
+        String switcherCtrlSrc = readMainFile("java/io/github/shellmind/AgentHostSwitcherDialog.java");
+        int connStart = pairCtrlSrc.indexOf("void showPairConnectDialog()");
+        assertTrue("showPairConnectDialog must exist in PairConnectDialogController", connStart > 0);
+        String connBody = pairCtrlSrc.substring(connStart);
 
         // 连接弹窗彻底移除浏览器远程主推卡片
         assertFalse("Must remove browser remote main card from connect dialog",
@@ -755,9 +755,9 @@ public class ShellMindV420NativeEngineTest {
         assertFalse("Must not launch Custom Tabs from connect dialog",
                 connBody.contains("openInCustomTab"));
 
-        // 连接弹窗必须包含三大原生外骨骼区块与热点就绪提示
-        assertTrue(connBody.contains("\"我的电脑主机\""));
-        assertTrue(connBody.contains("\"一键接入新主机\""));
+        // 连接弹窗必须包含核心大白话区块与热点就绪提示
+        assertTrue(connBody.contains("\"已连接的电脑\""));
+        assertTrue(connBody.contains("\"添加新电脑\""));
         assertTrue(connBody.contains("\"粘贴配对链接\""));
         assertTrue(connBody.contains("\"输入电脑 6 位码\""));
         assertTrue(connBody.contains("\"远程地址接入\""));
@@ -768,20 +768,20 @@ public class ShellMindV420NativeEngineTest {
         assertTrue(mainSrc.contains("showAgentHostSwitcherDialog()"));
         assertTrue(mainSrc.contains("showCompactProgressBar("));
         assertTrue(mainSrc.contains("renderEngineQuestionsUi()"));
-        assertTrue(mainSrc.contains("\"外部网页书签\""));
+        assertTrue(switcherCtrlSrc.contains("\"外部网页书签\""));
         assertTrue(connBody.contains("当前未连 Wi-Fi 或个人热点 · 连上后自动亮起"));
 
         // 宿主选择器严格动态开放：离线/未拉取列表时绝不硬编码特定宿主名，且绝不画假绿灯
-        int swStart = mainSrc.indexOf("private void showAgentHostSwitcherDialog()");
-        assertTrue("showAgentHostSwitcherDialog must exist", swStart > 0);
-        int swEnd = mainSrc.indexOf("private void showExternalWebBookmarkDialog()", swStart);
+        int swStart = switcherCtrlSrc.indexOf("void showAgentHostSwitcherDialog()");
+        assertTrue("showAgentHostSwitcherDialog must exist in AgentHostSwitcherDialog", swStart > 0);
+        int swEnd = switcherCtrlSrc.indexOf("void showExternalWebBookmarkDialog()", swStart);
         assertTrue("showExternalWebBookmarkDialog must follow showAgentHostSwitcherDialog", swEnd > swStart);
-        String swBody = mainSrc.substring(swStart, swEnd);
+        String swBody = switcherCtrlSrc.substring(swStart, swEnd);
         assertFalse("Host switcher must NEVER hardcode DSH", swBody.contains("\"DSH\"") || swBody.contains("\"dsh\""));
         assertFalse("Host switcher must NEVER hardcode Antigravity", swBody.contains("\"Antigravity\"") || swBody.contains("\"antigravity\""));
         assertTrue("Host switcher must expose honest dynamic empty prompt",
-                swBody.contains("连上电脑外骨骼引擎后，将自动列出该电脑上已接入的所有 AI 宿主与工具"));
-        assertTrue("Host switcher must expose refresh button", swBody.contains("\"刷新在线宿主\""));
+                swBody.contains("连上电脑后，这里会自动列出电脑上可用的助手"));
+        assertTrue("Host switcher must expose refresh button", swBody.contains("\"刷新电脑助手\""));
 
         // 纯函数动态宿主条目测试：离线态只返回「自动分派」且 callable=false（零假绿灯）
         List<ExoRemoteClient.AgentHostInfo> offlineItems =

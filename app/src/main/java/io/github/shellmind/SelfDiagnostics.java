@@ -32,6 +32,9 @@ public class SelfDiagnostics {
             EVENTS.pollFirst();
         }
         EVENTS.addLast(line);
+        try {
+            android.util.Log.i("ShellMindDiag", line);
+        } catch (Throwable ignored) {}
     }
 
     public static synchronized JSONArray getRecentEventsJson() {

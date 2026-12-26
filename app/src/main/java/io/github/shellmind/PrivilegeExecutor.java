@@ -58,6 +58,8 @@ public class PrivilegeExecutor {
                     + "|sm\\s+format\\b"
                     + "|recovery\\b"
                     + "|edl\\b"
+                    + "|am\\s+force-stop\\b"
+                    + "|settings\\s+put\\b"
                     + ")"
     );
 
@@ -232,7 +234,7 @@ public class PrivilegeExecutor {
                                 .daemon(false)
                                 .processNameSuffix("shell_service")
                                 .debuggable(false)
-                                .version(6);
+                                .version(7);
                     }
                     Shizuku.bindUserService(serviceArgs, USER_SERVICE_CONN);
                 }
@@ -399,6 +401,93 @@ public class PrivilegeExecutor {
             return b64 != null ? b64 : "";
         } catch (Throwable t) {
             boundService = null;
+            return "";
+        }
+    }
+
+    /**
+     * 统一屏幕截帧：displayId > 0 走后台虚拟副屏快通道，displayId == 0 优先走 Shizuku UserService
+     * 或 Root 内存管道 screencap -p 缩放转 JPEG Base64（零外部临时文件与存储权限依赖）。
+     */
+    public static String captureDisplayJpegBase64(int displayId, int maxSide, int quality) {
+        int clampedSide = maxSide > 128 ? Math.min(1440, maxSide) : LocalOcrEngine.DEFAULT_MAX_LONG_SIDE_PX;
+        int clampedQ = quality >= 30 ? Math.min(95, quality) : 82;
+        if (displayId > 0) {
+            String bgB64 = captureBgDisplayJpegBase64(clampedSide, clampedQ);
+            if (!bgB64.isEmpty()) return bgB64;
+        }
+        if (isShizukuGranted()) {
+            IShellService svc = awaitUserService(3500);
+            if (svc != null) {
+                try {
+                    String b64 = svc.captureDisplayJpegBase64(displayId, clampedSide, clampedQ);
+                    if (b64 != null && !b64.trim().isEmpty()) {
+                        return b64.trim();
+                    }
+                } catch (Throwable t) {
+                    SelfDiagnostics.log("SCREEN_CAP", "IPC captureDisplayJpegBase64 fallback: " + t.getMessage());
+                }
+            }
+        }
+        if (hasSuBinary()) {
+            return captureDisplayViaRootPipe(displayId, clampedSide, clampedQ);
+        }
+        return "";
+    }
+
+    private static String captureDisplayViaRootPipe(int displayId, int maxSide, int quality) {
+        Process proc = null;
+        try {
+            String cmd = displayId <= 0
+                    ? "/system/bin/screencap -p"
+                    : ("/system/bin/screencap -d " + displayId + " -p");
+            proc = new ProcessBuilder("su", "-c", cmd).start();
+            ByteArrayOutputStream pngBuf = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            try (java.io.InputStream is = proc.getInputStream()) {
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    pngBuf.write(buf, 0, n);
+                    if (pngBuf.size() > 16 * 1024 * 1024) break;
+                }
+            }
+            proc.waitFor(5, TimeUnit.SECONDS);
+            byte[] png = pngBuf.toByteArray();
+            if (png.length < 100) return "";
+            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            if (bmp == null) return "";
+            return encodeScaledBitmapToJpegBase64(bmp, maxSide, quality);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (proc != null) {
+                try { proc.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    static String encodeScaledBitmapToJpegBase64(android.graphics.Bitmap src, int maxSide, int quality) {
+        if (src == null) return "";
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            if (w <= 0 || h <= 0) return "";
+            int longest = Math.max(w, h);
+            android.graphics.Bitmap target = src;
+            if (longest > maxSide && maxSide > 0) {
+                float ratio = (float) maxSide / longest;
+                int nw = Math.max(1, Math.round(w * ratio));
+                int nh = Math.max(1, Math.round(h * ratio));
+                target = android.graphics.Bitmap.createScaledBitmap(src, nw, nh, true);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            target.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, baos);
+            if (target != src) target.recycle();
+            src.recycle();
+            byte[] bytes = baos.toByteArray();
+            return bytes.length > 0 ? android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP) : "";
+        } catch (Throwable ignored) {
+            try { src.recycle(); } catch (Throwable ignored2) {}
             return "";
         }
     }

@@ -21,6 +21,7 @@ import java.util.Locale;
 public class CameraCaptureProvider extends ContentProvider {
 
     private static final String CAPTURE_DIR_NAME = "camera_captures";
+    private static final String SHARED_DIR_NAME = "exo_shared";
     private static final String MIME_JPEG = "image/jpeg";
 
     public static String getAuthority(Context ctx) {
@@ -44,15 +45,64 @@ public class CameraCaptureProvider extends ContentProvider {
                 .build();
     }
 
+    public static Uri saveAndCreateSharedFileUri(Context ctx, String rawFileName, byte[] bytes) throws IOException {
+        if (ctx == null || bytes == null) throw new IOException("empty_file_payload");
+        String base = rawFileName != null ? rawFileName.trim() : "exo_file.bin";
+        base = base.replaceAll("[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]", "_");
+        if (base.isEmpty() || base.startsWith(".")) base = "exo_" + System.currentTimeMillis() + ".bin";
+        File dir = new File(ctx.getCacheDir(), SHARED_DIR_NAME);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        File target = new File(dir, base);
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
+            fos.write(bytes);
+            fos.flush();
+        }
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(getAuthority(ctx))
+                .appendPath("shared")
+                .appendPath(base)
+                .build();
+    }
+
+    public static String inferMimeForName(String name) {
+        String low = name != null ? name.toLowerCase(Locale.ROOT) : "";
+        if (low.endsWith(".pdf")) return "application/pdf";
+        if (low.endsWith(".png")) return "image/png";
+        if (low.endsWith(".webp")) return "image/webp";
+        if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
+        if (low.endsWith(".gif")) return "image/gif";
+        if (low.endsWith(".bmp")) return "image/bmp";
+        if (low.endsWith(".svg")) return "image/svg+xml";
+        if (low.endsWith(".md") || low.endsWith(".markdown")) return "text/markdown";
+        if (low.endsWith(".txt") || low.endsWith(".log")) return "text/plain";
+        if (low.endsWith(".csv")) return "text/csv";
+        if (low.endsWith(".json")) return "application/json";
+        if (low.endsWith(".xml") || low.endsWith(".cdxml")) return "application/xml";
+        if (low.endsWith(".html") || low.endsWith(".htm")) return "text/html";
+        if (low.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (low.endsWith(".doc")) return "application/msword";
+        if (low.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (low.endsWith(".xls")) return "application/vnd.ms-excel";
+        if (low.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        if (low.endsWith(".ppt")) return "application/vnd.ms-powerpoint";
+        if (low.endsWith(".zip")) return "application/zip";
+        return "application/octet-stream";
+    }
+
     public static File resolveCaptureFile(Context ctx, Uri uri) {
         if (ctx == null || uri == null) return null;
-        String segment = uri.getLastPathSegment();
+        java.util.List<String> segs = uri.getPathSegments();
+        boolean isShared = segs != null && segs.size() == 2 && "shared".equals(segs.get(0));
+        String segment = isShared ? segs.get(1) : uri.getLastPathSegment();
         if (segment == null) return null;
         String cleanName = segment.trim();
         if (cleanName.isEmpty() || cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
             return null;
         }
-        File dir = new File(ctx.getCacheDir(), CAPTURE_DIR_NAME);
+        File dir = new File(ctx.getCacheDir(), isShared ? SHARED_DIR_NAME : CAPTURE_DIR_NAME);
         if (!dir.exists()) {
             dir.mkdirs();
         }
@@ -76,6 +126,8 @@ public class CameraCaptureProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        File f = resolveCaptureFile(getContext(), uri);
+        if (f != null) return inferMimeForName(f.getName());
         return MIME_JPEG;
     }
 
@@ -98,7 +150,7 @@ public class CameraCaptureProvider extends ContentProvider {
             } else if (OpenableColumns.SIZE.equals(col)) {
                 row[i] = file.exists() ? file.length() : 0L;
             } else if ("mime_type".equals(col)) {
-                row[i] = MIME_JPEG;
+                row[i] = inferMimeForName(file.getName());
             } else {
                 row[i] = null;
             }

@@ -269,7 +269,7 @@ public class ShellMindFiveFixesTest {
         CommandCoordinator.BgToolAuditSummary s1 = CommandCoordinator.summarizeBgToolAudit("open", notReady);
         assertFalse("Must NOT mark failed bg_app_session as approved/green", s1.ok);
         assertTrue("Expected plain activation hint, got: " + s1.detail,
-                s1.detail.contains("后台副屏尚未激活") && s1.detail.contains("6 位码激活"));
+                s1.detail.contains("后台副屏尚未启动") && s1.detail.contains(ProductTruthRegistry.SETTINGS_BG_DISPLAY));
         assertFalse("Must not leak uid=2000 jargon to audit UI", s1.detail.contains("uid=2000"));
 
         // 2. Machine error code with human message
@@ -292,7 +292,7 @@ public class ShellMindFiveFixesTest {
         // 4. Empty failure object falls back to default activation hint
         CommandCoordinator.BgToolAuditSummary s4 = CommandCoordinator.summarizeBgToolAudit("open", new JSONObject().put("ok", false));
         assertFalse(s4.ok);
-        assertTrue(s4.detail.contains("后台副屏尚未激活"));
+        assertTrue(s4.detail.contains("后台副屏尚未启动"));
 
         // 5. Real success keeps approved=true
         JSONObject okRes = new JSONObject().put("ok", true).put("package", "com.example.app");
@@ -421,7 +421,7 @@ public class ShellMindFiveFixesTest {
             String reply = SelfExplainGuide.tryBuildOfflineGuideReply(q);
             assertNotNull("Expected offline reply for: " + q, reply);
             assertTrue("Reply must guide activation entry: " + reply,
-                    reply.contains("进阶选项") && reply.contains("后台副屏与无线调试"));
+                    reply.contains("设置") && reply.contains(ProductTruthRegistry.SETTINGS_BG_DISPLAY));
             assertTrue("Reply must include 6-digit pairing step: " + reply,
                     reply.contains("前往无线调试并点出 6 位码"));
             assertFalse("Reply must not contain exclamation marks", reply.contains("!") || reply.contains("！"));

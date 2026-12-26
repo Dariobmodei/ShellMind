@@ -72,7 +72,13 @@ public class OemPrivilegeDiscovery {
 
     public static JSONArray discoverAll(Context ctx) {
         Map<String, JSONObject> found = new LinkedHashMap<>();
+        if (ctx == null) {
+            return new JSONArray();
+        }
         PackageManager pm = ctx.getPackageManager();
+        if (pm == null) {
+            return new JSONArray();
+        }
 
         // 第 1 层：扫描已知多品牌适配器，并动态内省其真实导出 Activity 与权限要求
         for (String[] seed : MULTI_BRAND_SEEDS) {
@@ -232,6 +238,9 @@ public class OemPrivilegeDiscovery {
             }
         }
         if (best == null) {
+            if (ROLE_SCREEN_OCR.equalsIgnoreCase(requestedRole)) {
+                return executeUnifiedScreenOcrFallback(ctx);
+            }
             return "当前设备未探测到 [" + requestedRole + "] 类型的厂商内置高权限组件，管家将自动改用 ShellMind 自身通用通道执行。";
         }
 
@@ -293,11 +302,25 @@ public class OemPrivilegeDiscovery {
             }
         }
 
-        // 4. 未能通过 OEM 特权或公开入口拉起：直接返回未命中提示，避免与 StockAssistantScaffold 互相递归
+        // 4. 未能通过 OEM 特权或公开入口拉起：screen_ocr 直接走统一离线视觉识字，agent_gui 交通用助手脚手架兜底
+        if (ROLE_SCREEN_OCR.equalsIgnoreCase(requestedRole)) {
+            return executeUnifiedScreenOcrFallback(ctx);
+        }
         if (ROLE_AGENT_GUI.equalsIgnoreCase(requestedRole)) {
             return "未成功拉起「" + name + "」(" + pkg + ") 原厂代理入口，交由通用助手脚手架兜底。";
         }
         return "「" + name + "」为系统后台被动服务组件（如侧边拖放或底层 NPU 引擎），管家已在需要时协同调用。";
+    }
+
+    private static String executeUnifiedScreenOcrFallback(Context ctx) {
+        UnifiedScreenEngine.ScreenSnapshot snap =
+                UnifiedScreenEngine.readScreen(ctx, 0, "", 60, true);
+        JSONObject out = snap.toJson();
+        try {
+            out.put("channel", "shellmind_unified_screen_ocr");
+            out.put("role", ROLE_SCREEN_OCR);
+        } catch (Throwable ignored) {}
+        return out.toString();
     }
 
     private static final String[][] COMPANION_AI_APPS = {

@@ -201,19 +201,19 @@ public final class BgBrowserRelayController {
 
         if (shouldYieldToForegroundBrowser(foregroundPkg, relayPkg)) {
             return new RelayResult(Status.YIELDED_FOREGROUND, "",
-                    "你正在使用同一款浏览器，后台小屏已礼貌让路，已帮你复制好刚才的话，点下方按钮直接打开远程页粘贴发送。",
+                    "你正在使用同一款浏览器，后台小屏已礼貌让路，已帮你复制好刚才的话，点下方按钮直接打开备用远程网页粘贴发送。",
                     false, "");
         }
 
         if (ctx == null || !isBgDisplayReady(ctx)) {
             return new RelayResult(Status.FALLBACK_CCT, "",
-                    "后台小屏当前未就绪，已帮你复制好这句话，点下方按钮直接通过本机浏览器免密打开远程页。",
+                    "后台小屏当前未就绪，已帮你复制好这句话，点下方按钮直接通过本机浏览器免密打开备用远程网页。",
                     false, "");
         }
 
         if (relayPkg.isEmpty()) {
             return new RelayResult(Status.FALLBACK_CCT, "",
-                    "暂未找到可用于后台托管的浏览器，已帮你复制好这句话，点下方按钮直接打开远程页。",
+                    "暂未找到可用于后台托管的浏览器，已帮你复制好这句话，点下方按钮直接打开备用远程网页。",
                     false, "");
         }
 
@@ -226,7 +226,7 @@ public final class BgBrowserRelayController {
             JSONObject openRes = BgVirtualDisplayManager.executeMobileOp(ctx, "bg_open", openArgs);
             if (openRes == null || !openRes.optBoolean("ok", false)) {
                 return new RelayResult(Status.FALLBACK_CCT, "",
-                        "后台小屏暂时无法拉起远程网页，已为你复制好这句话，点下方按钮直接打开远程页。",
+                        "后台小屏暂时无法拉起远程网页，已为你复制好这句话，点下方按钮直接打开备用远程网页。",
                         false, "");
             }
 
@@ -249,7 +249,7 @@ public final class BgBrowserRelayController {
             // 3. 投递用户输入并触发发送
             if (!dispatchTextToBgInput(ctx, relayPkg, inputNode, prompt, openRes.optJSONArray("nodes"))) {
                 return new RelayResult(Status.FALLBACK_CCT, "",
-                        "后台小屏未能完成文字发送，已帮你复制好这句话，点下方按钮直接打开远程页粘贴发送。",
+                        "后台小屏未能完成文字发送，已帮你复制好这句话，点下方按钮直接打开备用远程网页粘贴发送。",
                         false, "");
             }
 
@@ -262,7 +262,7 @@ public final class BgBrowserRelayController {
             }
             if (replyDelta.isEmpty()) {
                 return new RelayResult(Status.FALLBACK_CCT, "",
-                        "远程网页暂未返回可读回复，已帮你复制好刚才的话，点下方按钮直接打开远程页查看。",
+                        "远程网页暂未返回可读回复，已帮你复制好刚才的话，点下方按钮直接打开备用远程网页查看。",
                         false, "");
             }
 
@@ -296,7 +296,7 @@ public final class BgBrowserRelayController {
             return new RelayResult(Status.OK, replyDelta, "", false, "");
         } catch (Throwable ignored) {
             return new RelayResult(Status.FALLBACK_CCT, "",
-                    "后台小屏暂无法自动接管该页面，已帮你复制好这句话，点下方按钮直接打开远程页粘贴发送。",
+                    "后台小屏暂无法自动接管该页面，已帮你复制好这句话，点下方按钮直接打开备用远程网页粘贴发送。",
                     false, "");
         }
     }

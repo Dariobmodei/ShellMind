@@ -57,7 +57,7 @@ public class ConfigManager {
             {"wakeup-router", "多入口快速唤醒", "控制中心开关、桌面长按快捷方式、系统语音助手"},
             {"ime-voice", "输入法与系统语音直通", "调用本机输入法或语音识别服务直接听指令"},
             {"fast-nlu-assets", "本地秒执行与功能清单", "常见系统控制本地不联网秒完成，支持记下新快捷操作"},
-            {"self-adb-shield", "免电脑长期授权与防检测隐身", "拔线长期有效授权、用完即关辅助权限、游戏银行隐身"},
+            {"self-adb-shield", "免电脑长期授权与隐私隐身", "拔线长期有效授权、用完即关辅助权限、游戏银行隐身"},
             {"stock-assistant-scaffold", "手机自带语音助手协同", "自动识别并调用手机原厂助手完成简单系统指令"},
             {"x-ray-portal", "应用直达快捷入口", "扫描本机应用快捷入口，跳过开屏直达目标页面"},
             {"parallel-runner", "分步协同与剪贴板安全写入", "按步骤控制界面操作与安全填写文字"},
@@ -137,6 +137,20 @@ public class ConfigManager {
         prefs(ctx).edit().putBoolean("continuous_voice_mode", enabled).apply();
     }
 
+    public static boolean isDeveloperModeEnabled(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences sp = prefs(ctx);
+        return sp != null && sp.getBoolean("developer_mode_enabled", false);
+    }
+
+    public static void setDeveloperModeEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        SharedPreferences sp = prefs(ctx);
+        if (sp != null) {
+            sp.edit().putBoolean("developer_mode_enabled", enabled).apply();
+        }
+    }
+
     public static boolean isHapticEnabled(Context ctx) {
         return prefs(ctx).getBoolean("haptic_enabled", true);
     }
@@ -192,7 +206,9 @@ public class ConfigManager {
 
     public static void setExoRouteMode(Context ctx, String mode) {
         if (ctx == null) return;
-        prefs(ctx).edit().putString("exo_route_mode", normalizeExoRouteMode(mode)).apply();
+        String next = normalizeExoRouteMode(mode);
+        if ("local_only".equals(next)) ExoStreamHub.clearExplicitTargetSession();
+        prefs(ctx).edit().putString("exo_route_mode", next).apply();
     }
 
     static String normalizeExoPreferredTier(String tier) {
@@ -437,6 +453,42 @@ public class ConfigManager {
         }
     }
 
+    public static String getLastWirelessAdbHost(Context ctx) {
+        if (ctx == null) return "";
+        SharedPreferences sp = prefs(ctx);
+        return sp != null ? sp.getString("last_wireless_adb_host", "").trim() : "";
+    }
+
+    public static int getLastWirelessAdbPort(Context ctx) {
+        if (ctx == null) return 0;
+        SharedPreferences sp = prefs(ctx);
+        int port = sp != null ? sp.getInt("last_wireless_adb_port", 0) : 0;
+        return (port > 0 && port <= 65535) ? port : 0;
+    }
+
+    public static void saveLastWirelessAdbEndpoint(Context ctx, String host, int port) {
+        if (ctx == null || port <= 0 || port > 65535 || port == 5555) return;
+        SharedPreferences sp = prefs(ctx);
+        if (sp != null) {
+            String cleanHost = (host != null && !host.trim().isEmpty()) ? host.trim() : "127.0.0.1";
+            sp.edit()
+                    .putString("last_wireless_adb_host", cleanHost)
+                    .putInt("last_wireless_adb_port", port)
+                    .apply();
+        }
+    }
+
+    public static void clearLastWirelessAdbEndpoint(Context ctx) {
+        if (ctx == null) return;
+        SharedPreferences sp = prefs(ctx);
+        if (sp != null) {
+            sp.edit()
+                    .remove("last_wireless_adb_host")
+                    .remove("last_wireless_adb_port")
+                    .apply();
+        }
+    }
+
     public static void saveHubConfig(
             Context ctx, String url, String token, String workspace, String desktopName) {
         if (ctx == null) return;
@@ -474,6 +526,8 @@ public class ConfigManager {
 
     public static void clearExoPairing(Context ctx) {
         clearEphemeralUsbHubUrl();
+        ExoStreamHub.stopQuietly();
+        RemoteRelayCommandPoller.stopQuietly();
         if (ctx == null) return;
         prefs(ctx).edit()
                 .putString("hub_url", "")
@@ -803,6 +857,9 @@ public class ConfigManager {
         if (patch.has("continuous_voice_mode")) {
             ed.putBoolean("continuous_voice_mode", patch.optBoolean("continuous_voice_mode", false));
         }
+        if (patch.has("developer_mode_enabled")) {
+            ed.putBoolean("developer_mode_enabled", patch.optBoolean("developer_mode_enabled", false));
+        }
         if (patch.has("haptic_enabled")) ed.putBoolean("haptic_enabled", patch.optBoolean("haptic_enabled", true));
         if (patch.has("target_halo_enabled")) ed.putBoolean("target_halo_enabled", patch.optBoolean("target_halo_enabled", true));
         if (patch.has("hud_default_level")) ed.putString("hud_default_level", patch.optString("hud_default_level", "L0").toUpperCase());
@@ -867,6 +924,7 @@ public class ConfigManager {
             out.put("active_profile", getProfile(ctx));
             out.put("tts_mode", getTtsMode(ctx));
             out.put("continuous_voice_mode", isContinuousVoiceMode(ctx));
+            out.put("developer_mode_enabled", isDeveloperModeEnabled(ctx));
             out.put("haptic_enabled", isHapticEnabled(ctx));
             out.put("target_halo_enabled", isTargetHaloEnabled(ctx));
             out.put("hud_default_level", getHudDefaultLevel(ctx));

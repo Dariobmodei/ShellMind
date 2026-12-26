@@ -22,7 +22,9 @@ import android.view.InputDevice;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.Socket;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
@@ -36,10 +38,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 永久过户火种权限 (Privilege Grafting) + 脉冲幽灵无障碍 + 无线调试自复活 + 素机净空护盾：
- * 1. 一次 ADB pm grant 过户 WRITE_SECURE_SETTINGS / DUMP / PACKAGE_USAGE_STATS 后，脱离电脑或重启均永久有效；
+ * 本机持久化系统授权 (Privilege Grafting) + 脉冲幽灵无障碍 + 无线调试自复活 + 隐私与隐身护盾：
+ * 1. 一次 ADB pm grant 授权 WRITE_SECURE_SETTINGS / DUMP / PACKAGE_USAGE_STATS 后，脱离电脑或重启均持续有效；
  * 2. 无障碍平时 0 驻留（enabled_accessibility_services 不含本应用），仅在读屏瞬间毫秒级脉冲开合；
- * 3. 游戏/银行「素机净空护盾」一键清零无障碍与无线调试（拔线状态下可同步关闭开发者选项与 USB 调试）。
+ * 3. 游戏/银行「隐私隐身护盾」一键清零无障碍与无线调试（拔线状态下可同步关闭开发者选项与 USB 调试）。
  */
 public class PrivilegeSeedManager {
 
@@ -357,12 +359,12 @@ public class PrivilegeSeedManager {
     }
 
     /**
-     * 🛡️ 防检测隐身模式：
+     * 🛡️ 隐私隐身模式：
      * 销毁隐身虚拟副屏、静默关闭兼容中枢与自身无障碍及无线调试；拔线或强制模式下同步关闭 USB 调试与开发者选项，并回读核验真值。
      */
     public static String enterCleanShieldMode(Context ctx, boolean forceDisableUsbAndDevOpts) {
         if (ctx == null) {
-            return "未能开启防检测隐身：上下文无效。";
+            return "未能开启隐私隐身：上下文无效。";
         }
         PrivilegeExecutor.releaseBgDisplay();
         try {
@@ -393,14 +395,14 @@ public class PrivilegeSeedManager {
 
         boolean verified = hasSeed && !adbOn && !wifiAdbOn && !a11yOn && (!forceDisableUsbAndDevOpts || !devOn);
         if (!verified) {
-            return "未能开启防检测隐身：当前缺少「修改系统安全设置」高级授权，USB 调试或无障碍仍处于开启状态，请勿直接启动风控敏感应用。请从左侧抽屉「设置」→ 展开「进阶选项」→「设备状态体检」开启权限，或手动在系统开发者选项关闭调试开关。";
+            return "未能开启隐私隐身：当前缺少「修改系统安全设置」高级授权，USB 调试或无障碍仍处于开启状态，请勿直接启动风控敏感应用。请从左侧抽屉「设置」→ 展开「更多设置」→「设备状态体检」开启权限，或手动在系统开发者选项关闭调试开关。";
         }
 
         FeedbackController.pulseSuccess(ctx);
         if (forceDisableUsbAndDevOpts) {
-            return "已进入防检测隐身模式：无障碍=0、无线调试=0、USB调试=0、开发者选项=0（永久权限仍在）。";
+            return "已进入隐私隐身模式：无障碍=0、无线调试=0、USB调试=0、开发者选项=0（永久权限仍在）。";
         }
-        return "已进入防检测隐身模式：无障碍=0、无线调试=0、USB调试=0、开发者选项=0，可放心启动游戏或银行应用。";
+        return "已进入隐私隐身模式：无障碍=0、无线调试=0、USB调试=0、开发者选项=0，可放心启动游戏或银行应用。";
     }
 
     /**
@@ -417,7 +419,7 @@ public class PrivilegeSeedManager {
     }
 
     /**
-     * 🔓 一键退出「防检测隐身模式」：恢复隐藏的开发者选项与 USB 调试开关
+     * 🔓 一键退出「隐私隐身模式」：恢复隐藏的开发者选项与 USB 调试开关
      */
     public static String exitCleanShieldMode(Context ctx, boolean openDevSettingsIfAdbBlocked) {
         if (ctx == null) {
@@ -439,7 +441,7 @@ public class PrivilegeSeedManager {
 
         if (devOn && adbOn) {
             FeedbackController.pulseSuccess(ctx);
-            return "已退出「防检测隐身模式」：开发者选项已恢复、USB调试已开启，插线即可直接连电脑（如需后台小屏幕可再点「本机无线调试唤醒」）。";
+            return "已退出「隐私隐身模式」：开发者选项已恢复、USB调试已开启，插线即可直接连电脑（如需后台小屏幕可再点「本机无线调试唤醒」）。";
         }
         if (devOn) {
             FeedbackController.pulseSuccess(ctx);
@@ -451,7 +453,7 @@ public class PrivilegeSeedManager {
             }
             return "已恢复隐藏的「开发者选项」；当前系统限制应用直接打开 USB 调试开关，已自动为你打开「开发者选项」页面，请顺手拨开「USB 调试」。";
         }
-        return "未能自动恢复调试开关：当前缺少「修改系统安全设置」高级授权，请从左侧抽屉「设置」→ 展开「进阶选项」→「设备状态体检」开启权限，或前往「设置 → 关于本机」连续点击 7 次版本号开启开发者选项。";
+        return "未能自动恢复调试开关：当前缺少「修改系统安全设置」高级授权，请从左侧抽屉「设置」→ 展开「更多设置」→「设备状态体检」开启权限，或前往「设置 → 关于本机」连续点击 7 次版本号开启开发者选项。";
     }
 
     private static boolean isLocalHostAddress(InetAddress host) {
@@ -532,6 +534,116 @@ public class PrivilegeSeedManager {
         return legacyHost;
     }
 
+    static final int ENDPOINT_PROBE_TIMEOUT_MS = 350;
+
+    interface EndpointProbe {
+        boolean isReachable(String host, int port, int timeoutMs);
+    }
+
+    static final EndpointProbe DEFAULT_ENDPOINT_PROBE = (host, port, timeoutMs) -> {
+        if (host == null || host.trim().isEmpty() || port <= 0 || port > 65535) return false;
+        Socket sock = new Socket();
+        try {
+            sock.connect(new InetSocketAddress(host.trim(), port), Math.max(100, timeoutMs));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            try { sock.close(); } catch (Throwable ignored) {}
+        }
+    };
+
+    static boolean hasAnyHostAddress(List<InetAddress> addresses, InetAddress legacyHost) {
+        if (addresses != null) {
+            for (InetAddress addr : addresses) {
+                if (addr != null) return true;
+            }
+        }
+        return legacyHost != null;
+    }
+
+    /**
+     * 对解析出来的无线调试连接端点执行轻量 TCP 连通探活（先测 host:port，再测 127.0.0.1:port）：
+     * 若返回 ECONNREFUSED/超时等不可达情况（过期僵尸缓存端口），返回 null。
+     */
+    static WirelessEndpoint probeReachableWirelessEndpoint(String host, int port) {
+        return probeReachableWirelessEndpoint(host, port, ENDPOINT_PROBE_TIMEOUT_MS, DEFAULT_ENDPOINT_PROBE);
+    }
+
+    static WirelessEndpoint probeReachableWirelessEndpoint(
+            String host, int port, int timeoutMs, EndpointProbe probe) {
+        if (port <= 0 || port > 65535) return null;
+        EndpointProbe actualProbe = probe != null ? probe : DEFAULT_ENDPOINT_PROBE;
+        String cleanHost = (host != null && !host.trim().isEmpty()) ? host.trim() : "127.0.0.1";
+        if (actualProbe.isReachable(cleanHost, port, timeoutMs)) {
+            return new WirelessEndpoint(cleanHost, port);
+        }
+        if (!"127.0.0.1".equals(cleanHost) && actualProbe.isReachable("127.0.0.1", port, timeoutMs)) {
+            return new WirelessEndpoint("127.0.0.1", port);
+        }
+        return null;
+    }
+
+    static WirelessEndpoint selectFirstReachableEndpoint(
+            List<WirelessEndpoint> candidates, int timeoutMs, EndpointProbe probe) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        for (WirelessEndpoint candidate : candidates) {
+            if (candidate == null || candidate.port <= 0) continue;
+            WirelessEndpoint live = probeReachableWirelessEndpoint(candidate.host, candidate.port, timeoutMs, probe);
+            if (live != null) {
+                return live;
+            }
+        }
+        return null;
+    }
+
+    static final class Api34UpdateAccumulator {
+        private int pendingPortOnly = 0;
+        private String resolvedHost = null;
+        private int resolvedPort = 0;
+        private boolean resolvedLocalMatch = false;
+
+        synchronized boolean onServiceUpdate(int port, List<InetAddress> addresses, InetAddress legacyHost) {
+            if (port <= 0 || port > 65535) return false;
+            if (!hasAnyHostAddress(addresses, legacyHost)) {
+                pendingPortOnly = port;
+                return false;
+            }
+            InetAddress picked = selectBestHostAddress(addresses, legacyHost);
+            if (picked == null) {
+                pendingPortOnly = port;
+                return false;
+            }
+            boolean localMatch = isLocalHostAddress(picked);
+            if (!localMatch && addresses != null) {
+                for (InetAddress a : addresses) {
+                    if (isLocalHostAddress(a)) {
+                        localMatch = true;
+                        break;
+                    }
+                }
+            }
+            resolvedHost = picked.getHostAddress();
+            resolvedPort = port;
+            resolvedLocalMatch = localMatch;
+            return true;
+        }
+
+        synchronized WirelessEndpoint getResolvedEndpoint() {
+            return resolvedPort > 0 && resolvedHost != null
+                    ? new WirelessEndpoint(resolvedHost, resolvedPort)
+                    : null;
+        }
+
+        synchronized boolean isResolvedLocalMatch() {
+            return resolvedLocalMatch;
+        }
+
+        synchronized int getPendingPortOnly() {
+            return pendingPortOnly;
+        }
+    }
+
     private static final class Api34NsdResolver {
         private static final Executor DIRECT_EXECUTOR = Runnable::run;
 
@@ -545,38 +657,19 @@ public class PrivilegeSeedManager {
         ) {
             if (Build.VERSION.SDK_INT < 34) return;
             final CountDownLatch oneLatch = new CountDownLatch(1);
+            final Api34UpdateAccumulator accumulator = new Api34UpdateAccumulator();
             NsdManager.ServiceInfoCallback cb = new NsdManager.ServiceInfoCallback() {
                 @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
                     oneLatch.countDown();
                 }
 
                 @Override public void onServiceUpdated(NsdServiceInfo si) {
-                    try {
-                        if (si != null && si.getPort() > 0) {
-                            List<InetAddress> addrs = si.getHostAddresses();
-                            InetAddress picked = selectBestHostAddress(addrs, si.getHost());
-                            String hostStr = picked != null ? picked.getHostAddress() : "127.0.0.1";
-                            WirelessEndpoint ep = new WirelessEndpoint(hostStr, si.getPort());
-                            boolean localMatch = false;
-                            if (addrs != null) {
-                                for (InetAddress a : addrs) {
-                                    if (isLocalHostAddress(a)) {
-                                        localMatch = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (!localMatch && picked != null && isLocalHostAddress(picked)) {
-                                localMatch = true;
-                            }
-                            if (localMatch) {
-                                matchedLocalRef.compareAndSet(null, ep);
-                                foundLatch.countDown();
-                            } else {
-                                fallbackRef.compareAndSet(null, ep);
-                            }
-                        }
-                    } finally {
+                    if (si == null || si.getPort() <= 0) {
+                        return;
+                    }
+                    // API 34+ NSD 分包：收到 port > 0 但 hostAddresses 为空且 host 为 null 时先暂存兜底端口，
+                    // 不立刻注销回调，继续等待携带真实本机地址的后续回调直至超时。
+                    if (accumulator.onServiceUpdate(si.getPort(), si.getHostAddresses(), si.getHost())) {
                         oneLatch.countDown();
                     }
                 }
@@ -593,12 +686,44 @@ public class PrivilegeSeedManager {
             } finally {
                 try { nsd.unregisterServiceInfoCallback(cb); } catch (Throwable ignored) {}
             }
+
+            WirelessEndpoint resolved = accumulator.getResolvedEndpoint();
+            if (resolved != null) {
+                WirelessEndpoint live = probeReachableWirelessEndpoint(resolved.host, resolved.port);
+                if (live != null) {
+                    if (accumulator.isResolvedLocalMatch() || "127.0.0.1".equals(live.host)) {
+                        matchedLocalRef.compareAndSet(null, live);
+                        foundLatch.countDown();
+                    } else {
+                        fallbackRef.compareAndSet(null, live);
+                    }
+                } else {
+                    SelfDiagnostics.log("ADB_NSD",
+                            "Skip stale/unreachable wireless ADB endpoint " + resolved.host + ":" + resolved.port);
+                }
+                return;
+            }
+
+            int fallbackPort = accumulator.getPendingPortOnly();
+            if (fallbackPort > 0 && matchedLocalRef.get() == null) {
+                WirelessEndpoint liveLoopback = probeReachableWirelessEndpoint("127.0.0.1", fallbackPort);
+                if (liveLoopback != null) {
+                    SelfDiagnostics.log("ADB_NSD",
+                            "Verified port-only NSD fallback on loopback 127.0.0.1:" + fallbackPort);
+                    matchedLocalRef.compareAndSet(null, liveLoopback);
+                    foundLatch.countDown();
+                } else {
+                    SelfDiagnostics.log("ADB_NSD",
+                            "Skip stale/unreachable port-only NSD fallback 127.0.0.1:" + fallbackPort);
+                }
+            }
         }
     }
 
     /**
      * 无线调试自复活端口探测：保留已开启的无线调试不重复刷新开关，
-     * 通过 MulticastLock + mDNS (_adb-tls-connect._tcp) 扫描本机地址与端口（API 34+ 适配 ServiceInfoCallback）。
+     * 通过 MulticastLock + mDNS (_adb-tls-connect._tcp) 扫描本机地址与端口（API 34+ 适配 ServiceInfoCallback），
+     * 并对候选端点做轻量 TCP 探活以自动跳过过期僵尸缓存端口。
      */
     public static WirelessEndpoint autoReviveAndDiscoverWirelessAdbEndpoint(Context ctx, long timeoutMs) {
         if (ctx == null) return null;
@@ -626,9 +751,11 @@ public class PrivilegeSeedManager {
                     if (candidate == null) continue;
                     if (Build.VERSION.SDK_INT >= 34) {
                         Api34NsdResolver.resolveOnce(
-                                nsd, candidate, 1600L, matchedLocal, fallbackCandidate, latch);
+                                nsd, candidate, 1800L, matchedLocal, fallbackCandidate, latch);
                     } else {
                         final CountDownLatch oneLatch = new CountDownLatch(1);
+                        final AtomicReference<WirelessEndpoint> legacyEpRef = new AtomicReference<>(null);
+                        final AtomicBoolean legacyLocalRef = new AtomicBoolean(false);
                         nsd.resolveService(candidate, new NsdManager.ResolveListener() {
                             @Override
                             public void onResolveFailed(NsdServiceInfo si, int err) {
@@ -641,13 +768,8 @@ public class PrivilegeSeedManager {
                                     if (si != null && si.getPort() > 0) {
                                         InetAddress host = si.getHost();
                                         String hostStr = host != null ? host.getHostAddress() : "127.0.0.1";
-                                        WirelessEndpoint ep = new WirelessEndpoint(hostStr, si.getPort());
-                                        if (isLocalHostAddress(host)) {
-                                            matchedLocal.compareAndSet(null, ep);
-                                            latch.countDown();
-                                        } else {
-                                            fallbackCandidate.compareAndSet(null, ep);
-                                        }
+                                        legacyEpRef.set(new WirelessEndpoint(hostStr, si.getPort()));
+                                        legacyLocalRef.set(isLocalHostAddress(host));
                                     }
                                 } finally {
                                     oneLatch.countDown();
@@ -655,6 +777,21 @@ public class PrivilegeSeedManager {
                             }
                         });
                         oneLatch.await(1500, TimeUnit.MILLISECONDS);
+                        WirelessEndpoint legacyEp = legacyEpRef.get();
+                        if (legacyEp != null) {
+                            WirelessEndpoint live = probeReachableWirelessEndpoint(legacyEp.host, legacyEp.port);
+                            if (live != null) {
+                                if (legacyLocalRef.get() || "127.0.0.1".equals(live.host)) {
+                                    matchedLocal.compareAndSet(null, live);
+                                    latch.countDown();
+                                } else {
+                                    fallbackCandidate.compareAndSet(null, live);
+                                }
+                            } else {
+                                SelfDiagnostics.log("ADB_NSD",
+                                        "Skip stale/unreachable legacy NSD endpoint " + legacyEp.host + ":" + legacyEp.port);
+                            }
+                        }
                     }
                 } catch (InterruptedException ie) {
                     break;

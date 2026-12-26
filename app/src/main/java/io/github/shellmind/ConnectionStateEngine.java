@@ -101,6 +101,13 @@ public final class ConnectionStateEngine {
         public final String selectedAgentHostLabel;
         public final int savedHostCount;
 
+        // v4.3.0 公网 frp 双向 E2EE 通道诚实链路标识字段（默认空，完全兼容既有构造器）
+        public final String remoteEndpointUrl;
+        public final String remoteTransportLabel;
+        // v4.4.0 全双工 E2EE 实时流与降级加密轮询诚实链路真值字段（默认 false，完全兼容既有构造器）
+        public final boolean fullDuplexStreamActive;
+        public final boolean relayPollingActive;
+
         public RawInputs(
                 boolean wifiConnected,
                 boolean hotspotActive,
@@ -174,6 +181,77 @@ public final class ConnectionStateEngine {
                 String selectedAgentHostLabel,
                 int savedHostCount
         ) {
+            this(wifiConnected, hotspotActive, usbTunnelReady, desktopPaired, desktopOnline,
+                    desktopName, discoveredLanUrl, remoteChannelConfigured, remoteChannelLabel,
+                    localModelConfigured, bgDisplayReady, overlayPermGranted, notifPermGranted,
+                    devOptionsEnabled, usageStatsPermGranted, precomputedPairCode,
+                    remoteEngineConfigured, remoteEngineOnline, activeHostName,
+                    selectedAgentHostId, selectedAgentHostLabel, savedHostCount, "", "");
+        }
+
+        public RawInputs(
+                boolean wifiConnected,
+                boolean hotspotActive,
+                boolean usbTunnelReady,
+                boolean desktopPaired,
+                boolean desktopOnline,
+                String desktopName,
+                String discoveredLanUrl,
+                boolean remoteChannelConfigured,
+                String remoteChannelLabel,
+                boolean localModelConfigured,
+                boolean bgDisplayReady,
+                boolean overlayPermGranted,
+                boolean notifPermGranted,
+                boolean devOptionsEnabled,
+                boolean usageStatsPermGranted,
+                String precomputedPairCode,
+                boolean remoteEngineConfigured,
+                boolean remoteEngineOnline,
+                String activeHostName,
+                String selectedAgentHostId,
+                String selectedAgentHostLabel,
+                int savedHostCount,
+                String remoteEndpointUrl,
+                String remoteTransportLabel
+        ) {
+            this(wifiConnected, hotspotActive, usbTunnelReady, desktopPaired, desktopOnline,
+                    desktopName, discoveredLanUrl, remoteChannelConfigured, remoteChannelLabel,
+                    localModelConfigured, bgDisplayReady, overlayPermGranted, notifPermGranted,
+                    devOptionsEnabled, usageStatsPermGranted, precomputedPairCode,
+                    remoteEngineConfigured, remoteEngineOnline, activeHostName,
+                    selectedAgentHostId, selectedAgentHostLabel, savedHostCount,
+                    remoteEndpointUrl, remoteTransportLabel, false, false);
+        }
+
+        public RawInputs(
+                boolean wifiConnected,
+                boolean hotspotActive,
+                boolean usbTunnelReady,
+                boolean desktopPaired,
+                boolean desktopOnline,
+                String desktopName,
+                String discoveredLanUrl,
+                boolean remoteChannelConfigured,
+                String remoteChannelLabel,
+                boolean localModelConfigured,
+                boolean bgDisplayReady,
+                boolean overlayPermGranted,
+                boolean notifPermGranted,
+                boolean devOptionsEnabled,
+                boolean usageStatsPermGranted,
+                String precomputedPairCode,
+                boolean remoteEngineConfigured,
+                boolean remoteEngineOnline,
+                String activeHostName,
+                String selectedAgentHostId,
+                String selectedAgentHostLabel,
+                int savedHostCount,
+                String remoteEndpointUrl,
+                String remoteTransportLabel,
+                boolean fullDuplexStreamActive,
+                boolean relayPollingActive
+        ) {
             this.wifiConnected = wifiConnected;
             this.hotspotActive = hotspotActive;
             this.usbTunnelReady = usbTunnelReady;
@@ -199,6 +277,10 @@ public final class ConnectionStateEngine {
             this.selectedAgentHostId = cleanText(selectedAgentHostId);
             this.selectedAgentHostLabel = cleanText(selectedAgentHostLabel);
             this.savedHostCount = Math.max(0, savedHostCount);
+            this.remoteEndpointUrl = cleanText(remoteEndpointUrl);
+            this.remoteTransportLabel = cleanText(remoteTransportLabel);
+            this.fullDuplexStreamActive = fullDuplexStreamActive;
+            this.relayPollingActive = relayPollingActive;
         }
 
         public static Builder builder() {
@@ -228,6 +310,10 @@ public final class ConnectionStateEngine {
             private String selectedAgentHostId = "";
             private String selectedAgentHostLabel = "";
             private int savedHostCount;
+            private String remoteEndpointUrl = "";
+            private String remoteTransportLabel = "";
+            private boolean fullDuplexStreamActive;
+            private boolean relayPollingActive;
 
             public Builder wifiConnected(boolean val) { this.wifiConnected = val; return this; }
             public Builder hotspotActive(boolean val) { this.hotspotActive = val; return this; }
@@ -251,6 +337,10 @@ public final class ConnectionStateEngine {
             public Builder selectedAgentHostId(String val) { this.selectedAgentHostId = val; return this; }
             public Builder selectedAgentHostLabel(String val) { this.selectedAgentHostLabel = val; return this; }
             public Builder savedHostCount(int val) { this.savedHostCount = val; return this; }
+            public Builder remoteEndpointUrl(String val) { this.remoteEndpointUrl = val; return this; }
+            public Builder remoteTransportLabel(String val) { this.remoteTransportLabel = val; return this; }
+            public Builder fullDuplexStreamActive(boolean val) { this.fullDuplexStreamActive = val; return this; }
+            public Builder relayPollingActive(boolean val) { this.relayPollingActive = val; return this; }
 
             public RawInputs build() {
                 return new RawInputs(
@@ -275,7 +365,11 @@ public final class ConnectionStateEngine {
                         activeHostName,
                         selectedAgentHostId,
                         selectedAgentHostLabel,
-                        savedHostCount
+                        savedHostCount,
+                        remoteEndpointUrl,
+                        remoteTransportLabel,
+                        fullDuplexStreamActive,
+                        relayPollingActive
                 );
             }
         }
@@ -299,6 +393,10 @@ public final class ConnectionStateEngine {
         public final String selectedAgentHostId;
         public final String selectedAgentHostLabel;
         public final int savedHostCount;
+        public final String remoteEndpointUrl;
+        public final String remoteTransportLabel;
+        public final boolean fullDuplexStreamActive;
+        public final boolean relayPollingActive;
         public final boolean localModelConfigured;
         public final boolean bgDisplayReady;
         public final boolean overlayPermGranted;
@@ -310,6 +408,8 @@ public final class ConnectionStateEngine {
         // ---- 派生路由与能力门控字段 ----
         public final RouteTier activeRouteTier;
         public final String engineChannelLabel;
+        public final String activeLinkDisplayLabel;
+        public final boolean isFrpRemoteRoute;
         public final CapabilityGate usbDirectGate;
         public final CapabilityGate lanDirectGate;
         public final CapabilityGate lanPairingGate;
@@ -332,6 +432,8 @@ public final class ConnectionStateEngine {
                 boolean lanCapable,
                 RouteTier activeRouteTier,
                 String engineChannelLabel,
+                String activeLinkDisplayLabel,
+                boolean isFrpRemoteRoute,
                 CapabilityGate usbDirectGate,
                 CapabilityGate lanDirectGate,
                 CapabilityGate lanPairingGate,
@@ -365,6 +467,11 @@ public final class ConnectionStateEngine {
             this.selectedAgentHostId = raw.selectedAgentHostId;
             this.selectedAgentHostLabel = raw.selectedAgentHostLabel;
             this.savedHostCount = raw.savedHostCount;
+            this.remoteEndpointUrl = raw.remoteEndpointUrl;
+            this.remoteTransportLabel = raw.remoteTransportLabel;
+            boolean connectedNow = raw.desktopOnline || raw.remoteEngineOnline;
+            this.fullDuplexStreamActive = connectedNow && raw.fullDuplexStreamActive;
+            this.relayPollingActive = connectedNow && !this.fullDuplexStreamActive && raw.relayPollingActive;
             this.localModelConfigured = raw.localModelConfigured;
             this.bgDisplayReady = raw.bgDisplayReady;
             this.overlayPermGranted = raw.overlayPermGranted;
@@ -375,6 +482,8 @@ public final class ConnectionStateEngine {
 
             this.activeRouteTier = activeRouteTier != null ? activeRouteTier : RouteTier.OFFLINE;
             this.engineChannelLabel = engineChannelLabel != null ? engineChannelLabel : "";
+            this.activeLinkDisplayLabel = activeLinkDisplayLabel != null ? activeLinkDisplayLabel : "离线";
+            this.isFrpRemoteRoute = isFrpRemoteRoute;
             this.usbDirectGate = usbDirectGate;
             this.lanDirectGate = lanDirectGate;
             this.lanPairingGate = lanPairingGate;
@@ -407,6 +516,56 @@ public final class ConnectionStateEngine {
     }
 
     private ConnectionStateEngine() {}
+
+    /**
+     * 解析当前远程加密通道的诚实链路名称：
+     * - 显式标记阿里云 frp -> 「阿里云 frp 加密直连」
+     * - 命中公网 frp 转发地址（如 http://公网IP:端口 或自定义公网中转）-> 「公网 frp 加密直连」
+     * - 其他远程加密直连 -> 「远程加密直连」
+     */
+    public static String resolveRemoteChannelLabel(String remoteEndpointUrl, String remoteTransportLabel) {
+        return resolveRemoteChannelLabel(remoteEndpointUrl, remoteTransportLabel, false, false);
+    }
+
+    public static String resolveRemoteChannelLabel(
+            String remoteEndpointUrl,
+            String remoteTransportLabel,
+            boolean fullDuplexStreamActive,
+            boolean relayPollingActive
+    ) {
+        String cleanTag = cleanText(remoteTransportLabel);
+        String lowTag = cleanTag.toLowerCase(java.util.Locale.ROOT);
+        boolean isAliyun = lowTag.contains("aliyun") || cleanTag.contains("阿里云");
+        boolean isFrp = isAliyun || "frp".equals(lowTag) || lowTag.contains("frp")
+                || ExoE2eeCrypto.isFrpPublicEndpoint(remoteEndpointUrl);
+
+        if (fullDuplexStreamActive) {
+            if (isAliyun) return "阿里云 frp 全双工加密直连";
+            if (isFrp) return "公网 frp 全双工加密直连";
+            return "远程全双工加密直连";
+        }
+        if (relayPollingActive) {
+            if (isAliyun) return "阿里云 frp 加密轮询中";
+            if (isFrp) return "公网 frp 加密轮询中";
+            return "加密轮询中";
+        }
+        if (isAliyun) {
+            return "阿里云 frp 加密直连";
+        }
+        if (isFrp) {
+            return "公网 frp 加密直连";
+        }
+        return "远程加密直连";
+    }
+
+    public static boolean isFrpRemoteTransport(String remoteEndpointUrl, String remoteTransportLabel) {
+        String cleanTag = cleanText(remoteTransportLabel);
+        String lowTag = cleanTag.toLowerCase(java.util.Locale.ROOT);
+        if (lowTag.contains("frp") || lowTag.contains("aliyun") || cleanTag.contains("阿里云")) {
+            return true;
+        }
+        return ExoE2eeCrypto.isFrpPublicEndpoint(remoteEndpointUrl);
+    }
 
     /**
      * 拼接顶栏两段短文案并严格去重（杜绝「远程通道 · 远程通道」重复显示）。
@@ -508,18 +667,28 @@ public final class ConnectionStateEngine {
         // 7. 严格五态自动路由优先级：USB_DIRECT > LAN_WIFI > REMOTE_TUNNEL > LOCAL_AI > OFFLINE
         RouteTier routeTier;
         String channelLabel;
+        boolean frpRemote = isFrpRemoteTransport(raw.remoteEndpointUrl, raw.remoteTransportLabel);
+        boolean effectiveFullDuplex = (raw.desktopOnline || raw.remoteEngineOnline) && raw.fullDuplexStreamActive;
+        boolean effectivePolling = (raw.desktopOnline || raw.remoteEngineOnline)
+                && !effectiveFullDuplex && raw.relayPollingActive;
+        String resolvedRemoteLabel = resolveRemoteChannelLabel(
+                raw.remoteEndpointUrl, raw.remoteTransportLabel, effectiveFullDuplex, effectivePolling);
         if (raw.usbTunnelReady) {
             routeTier = RouteTier.USB_DIRECT;
-            channelLabel = "USB 有线";
+            channelLabel = effectiveFullDuplex ? "USB 全双工" : "USB 有线";
         } else if (raw.desktopOnline && lanCapable) {
             routeTier = RouteTier.LAN_WIFI;
-            channelLabel = hotspotOnlyLan ? "热点直连" : "局域网直连";
+            if (effectiveFullDuplex) {
+                channelLabel = hotspotOnlyLan ? "热点全双工直连" : "Wi-Fi 全双工直连";
+            } else {
+                channelLabel = hotspotOnlyLan ? "热点直连" : "局域网直连";
+            }
         } else if (raw.desktopOnline && !raw.remoteEngineOnline && !raw.remoteEngineConfigured) {
             routeTier = RouteTier.LAN_WIFI;
-            channelLabel = "局域网直连";
+            channelLabel = effectiveFullDuplex ? "Wi-Fi 全双工直连" : "局域网直连";
         } else if (raw.remoteEngineOnline || raw.remoteEngineConfigured) {
             routeTier = RouteTier.REMOTE_TUNNEL;
-            channelLabel = "远程加密直连";
+            channelLabel = resolvedRemoteLabel;
         } else if (lanCapable && !raw.discoveredLanUrl.isEmpty()) {
             routeTier = RouteTier.LAN_WIFI;
             channelLabel = hotspotOnlyLan ? "热点局域网" : "局域网";
@@ -529,6 +698,24 @@ public final class ConnectionStateEngine {
         } else {
             routeTier = RouteTier.OFFLINE;
             channelLabel = "纯离线";
+        }
+
+        // 面向连接状态条的诚实物理链路标签（绝不假绿灯，未实测连上统一呈报「离线」）
+        String activeLinkDisplayLabel;
+        if (raw.usbTunnelReady && (raw.desktopOnline || raw.remoteEngineOnline)) {
+            activeLinkDisplayLabel = effectiveFullDuplex ? "USB 全双工直连" : "USB 有线直连";
+        } else if (raw.desktopOnline) {
+            if (effectiveFullDuplex) {
+                activeLinkDisplayLabel = hotspotOnlyLan ? "热点全双工直连" : "Wi-Fi 全双工直连";
+            } else if (effectivePolling) {
+                activeLinkDisplayLabel = hotspotOnlyLan ? "热点直连 · 加密轮询中" : "Wi-Fi 直连 · 加密轮询中";
+            } else {
+                activeLinkDisplayLabel = hotspotOnlyLan ? "热点局域网直连" : "Wi-Fi 局域网直连";
+            }
+        } else if (raw.remoteEngineOnline) {
+            activeLinkDisplayLabel = resolvedRemoteLabel;
+        } else {
+            activeLinkDisplayLabel = "离线";
         }
 
         boolean preferRemotePrimary = !lanDirectGate.isReady();
@@ -568,10 +755,18 @@ public final class ConnectionStateEngine {
             dotColorHex = ThemeManager.SEMANTIC_GREEN;
             showBorder = true;
         } else if (raw.remoteEngineOnline) {
-            String tail = !agentLabel.isEmpty()
-                    ? agentLabel
-                    : (!raw.activeHostName.isEmpty() ? raw.activeHostName : "远程加密");
-            topPillText = formatDedupedPill("已连电脑", tail);
+            if (frpRemote) {
+                boolean hasSpecificAgent = !agentLabel.isEmpty()
+                        && !ExoHostProfileStore.DEFAULT_AGENT_HOST_NAME.equals(agentLabel);
+                topPillText = hasSpecificAgent
+                        ? formatDedupedPill(resolvedRemoteLabel, agentLabel)
+                        : resolvedRemoteLabel;
+            } else {
+                String tail = !agentLabel.isEmpty()
+                        ? agentLabel
+                        : (!raw.activeHostName.isEmpty() ? raw.activeHostName : "远程加密");
+                topPillText = formatDedupedPill("已连电脑", tail);
+            }
             dotColorHex = ThemeManager.SEMANTIC_GREEN;
             showBorder = true;
         } else if (raw.usbTunnelReady) {
@@ -584,7 +779,7 @@ public final class ConnectionStateEngine {
             showBorder = true;
         } else if (raw.remoteEngineConfigured) {
             String hostTail = !raw.activeHostName.isEmpty() ? raw.activeHostName : "点此连接";
-            topPillText = formatDedupedPill("远程引擎", hostTail);
+            topPillText = formatDedupedPill(frpRemote ? "公网中转待连" : "远程引擎", hostTail);
             dotColorHex = ThemeManager.SEMANTIC_AMBER;
             showBorder = true;
         } else if (!lanDirectGate.isReady() && raw.remoteChannelConfigured) {
@@ -612,6 +807,8 @@ public final class ConnectionStateEngine {
                 lanCapable,
                 routeTier,
                 channelLabel,
+                activeLinkDisplayLabel,
+                frpRemote,
                 usbDirectGate,
                 lanDirectGate,
                 lanPairingGate,
@@ -667,6 +864,8 @@ public final class ConnectionStateEngine {
         String selectedAgentHostId = "";
         String selectedAgentHostLabel = "";
         int savedHostCount = 0;
+        String remoteEndpointUrl = "";
+        String remoteTransportLabel = "";
         boolean localModelConfigured = false;
         boolean bgDisplayReady = false;
         boolean overlayPermGranted = false;
@@ -698,6 +897,23 @@ public final class ConnectionStateEngine {
                     selectedAgentHostId = activeHost.selectedAgentHostId;
                     selectedAgentHostLabel = activeHost.selectedAgentHostName;
                 }
+                String activeEndpoint = ExoRemoteClient.getLastActiveEngineEndpoint();
+                String streamEndpoint = ExoStreamHub.getActiveEndpointUrl();
+                if (ExoStreamHub.isStreamConnected() && !streamEndpoint.isEmpty()) {
+                    remoteEndpointUrl = streamEndpoint;
+                    String streamLbl = ExoStreamHub.getActiveTransportLabel();
+                    if (!streamLbl.isEmpty()) remoteTransportLabel = streamLbl;
+                } else if (remoteEngineOnline && !activeEndpoint.isEmpty()) {
+                    remoteEndpointUrl = activeEndpoint;
+                } else if (!activeHost.primaryFrpUrl().isEmpty()) {
+                    remoteEndpointUrl = activeHost.primaryFrpUrl();
+                } else {
+                    remoteEndpointUrl = activeHost.primaryRemoteUrl();
+                }
+                if (!activeHost.customFrpUrl.isEmpty()
+                        && (activeHost.customFrpUrl.equals(remoteEndpointUrl) || !remoteEngineOnline)) {
+                    remoteTransportLabel = "frp";
+                }
             }
 
             RemoteWebChannelManager.Config remoteCfg = RemoteWebChannelManager.loadConfig(app);
@@ -713,6 +929,9 @@ public final class ConnectionStateEngine {
             devOptionsEnabled = WirelessAdbPairer.isDeveloperOptionsEnabled(app);
             usageStatsPermGranted = AutoStealthGuard.hasUsageStatsPermission(app);
         }
+
+        boolean fullDuplexActive = ExoStreamHub.isStreamConnected();
+        boolean relayPollingNow = !fullDuplexActive && RemoteRelayCommandPoller.isActiveRunning();
 
         RawInputs raw = new RawInputs(
                 wifiConnected,
@@ -736,7 +955,11 @@ public final class ConnectionStateEngine {
                 activeHostName,
                 selectedAgentHostId,
                 selectedAgentHostLabel,
-                savedHostCount
+                savedHostCount,
+                remoteEndpointUrl,
+                remoteTransportLabel,
+                fullDuplexActive,
+                relayPollingNow
         );
         return evaluate(raw);
     }
@@ -753,11 +976,10 @@ public final class ConnectionStateEngine {
     private static boolean hasLocalModelApiKey(Context ctx) {
         if (ctx == null) return false;
         try {
-            if (!ModelProfileManager.getApiKeyForSlot(ctx, "primary").isEmpty()) {
+            if (SecureCredentialStore.hasSlotApiKey(ctx, "primary")) {
                 return true;
             }
-            SharedPreferences sp = ConfigManager.prefs(ctx);
-            if (sp != null && !sp.getString("helper_api_key", "").trim().isEmpty()) {
+            if (SecureCredentialStore.hasSlotApiKey(ctx, "helper")) {
                 return true;
             }
         } catch (Throwable ignored) {}

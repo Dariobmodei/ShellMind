@@ -92,17 +92,38 @@ public class ShizukuCompatHub {
                 allowCsv.append(',').append(c.packageName);
             }
         }
+        String appProcessInvocation = "app_process /system/bin --nice-name=sm_shz_hub "
+                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" "
+                + "</dev/null >/data/local/tmp/sm_shz.log 2>&1 &";
         return AUTO_GRANT_PERMISSIONS_CMD + "; "
                 + "for _p in $(pidof sm_shz_hub 2>/dev/null); do [ \"$_p\" != \"$$\" ] && kill \"$_p\" 2>/dev/null || true; done; "
                 + "killall sm_shz_hub 2>/dev/null || true; "
-                + "P=$(pm path io.github.shellmind | head -n 1 | cut -d: -f2); "
-                + "if command -v setsid >/dev/null 2>&1; then "
-                + "CLASSPATH=\"$P\" setsid app_process /system/bin --nice-name=sm_shz_hub "
-                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 & "
+                + "P=$(pm path io.github.shellmind 2>/dev/null | head -n 1 | cut -d: -f2 | tr -d '\\r'); "
+                + "if [ -z \"$P\" ]; then echo NO_SHELLMIND_APK; exit 1; fi; "
+                + ": >/data/local/tmp/sm_shz.log 2>/dev/null || true; "
+                + "trap '' HUP 2>/dev/null || true; "
+                + "if setsid -d true >/dev/null 2>&1; then "
+                + "CLASSPATH=\"$P\" setsid -d " + appProcessInvocation + " "
+                + "elif command -v setsid >/dev/null 2>&1; then "
+                + "CLASSPATH=\"$P\" setsid " + appProcessInvocation + " "
                 + "else "
-                + "(CLASSPATH=\"$P\" nohup app_process /system/bin --nice-name=sm_shz_hub "
-                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 &); "
-                + "fi";
+                + "(CLASSPATH=\"$P\" nohup " + appProcessInvocation + "); "
+                + "fi; "
+                + "_i=0; _hp=\"\"; _ok=0; "
+                + "while [ \"$_i\" -lt 10 ]; do "
+                + "_hp=$(pidof sm_shz_hub 2>/dev/null | tr -d '\\r'); _hp=${_hp%% *}; "
+                + "if [ -n \"$_hp\" ] && [ -s /data/local/tmp/sm_shz.log ]; then "
+                + "echo \"HUB_PID=$_hp\"; head -n 3 /data/local/tmp/sm_shz.log 2>/dev/null || true; _ok=1; break; "
+                + "fi; "
+                + "sleep 0.2 2>/dev/null || sleep 1; _i=$((_i + 1)); "
+                + "done; "
+                + "if [ \"$_ok\" -eq 0 ]; then "
+                + "_hp=$(pidof sm_shz_hub 2>/dev/null | tr -d '\\r'); _hp=${_hp%% *}; "
+                + "if [ -n \"$_hp\" ]; then "
+                + "echo \"HUB_PID=$_hp\"; head -n 3 /data/local/tmp/sm_shz.log 2>/dev/null || true; "
+                + "else "
+                + "echo HUB_BOOT_FAILED; cat /data/local/tmp/sm_shz.log 2>/dev/null || true; "
+                + "fi; fi";
     }
 
     public static void stopHubQuietly() {

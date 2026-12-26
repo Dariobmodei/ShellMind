@@ -53,6 +53,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -1422,6 +1423,7 @@ public class WirelessAdbPairer {
             if (Build.VERSION.SDK_INT < 34) return;
             final Object doneLock = new Object();
             final AtomicBoolean done = new AtomicBoolean(false);
+            final AtomicInteger pendingPortOnly = new AtomicInteger(0);
             NsdManager.ServiceInfoCallback cb = new NsdManager.ServiceInfoCallback() {
                 @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
                     synchronized (doneLock) {
@@ -1431,15 +1433,21 @@ public class WirelessAdbPairer {
                 }
 
                 @Override public void onServiceUpdated(NsdServiceInfo si) {
-                    try {
-                        if (si != null && si.getPort() > 0) {
-                            handleResolvedPairingService(app, si.getHost(), si.getPort(), si.getHostAddresses());
-                        }
-                    } finally {
-                        synchronized (doneLock) {
-                            done.set(true);
-                            doneLock.notifyAll();
-                        }
+                    if (si == null || si.getPort() <= 0) {
+                        return;
+                    }
+                    List<InetAddress> addrs = si.getHostAddresses();
+                    InetAddress legacyHost = si.getHost();
+                    // API 34+ NSD 分包：收到 port > 0 但 hostAddresses 为空且 host 为 null 时先暂存兜底端口，
+                    // 不立刻注销回调，继续等待携带真实本机地址的后续回调直至超时。
+                    if (!PrivilegeSeedManager.hasAnyHostAddress(addrs, legacyHost)) {
+                        pendingPortOnly.set(si.getPort());
+                        return;
+                    }
+                    handleResolvedPairingService(app, legacyHost, si.getPort(), addrs);
+                    synchronized (doneLock) {
+                        done.set(true);
+                        doneLock.notifyAll();
                     }
                 }
 
@@ -1449,7 +1457,7 @@ public class WirelessAdbPairer {
             try {
                 nsd.registerServiceInfoCallback(candidate, DIRECT_EXECUTOR, cb);
                 synchronized (doneLock) {
-                    long deadline = System.currentTimeMillis() + 1800L;
+                    long deadline = System.currentTimeMillis() + 2200L;
                     while (!done.get()) {
                         long rem = deadline - System.currentTimeMillis();
                         if (rem <= 0) break;
@@ -1460,6 +1468,12 @@ public class WirelessAdbPairer {
                 SelfDiagnostics.log("ADB_PAIR", "registerServiceInfoCallback err: " + t.getMessage());
             } finally {
                 try { nsd.unregisterServiceInfoCallback(cb); } catch (Throwable ignored) {}
+            }
+            if (!done.get() && pendingPortOnly.get() > 0) {
+                int fallbackPort = pendingPortOnly.get();
+                SelfDiagnostics.log("ADB_PAIR",
+                        "NSD pairing callback timed out without host address; fallback loopback port=" + fallbackPort);
+                handleResolvedPairingService(app, InetAddress.getLoopbackAddress(), fallbackPort, null);
             }
         }
     }

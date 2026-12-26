@@ -1,72 +1,84 @@
 # ShellMind
 
-一个装在安卓手机和平板里的极简随身 AI 助手：免刷机、无广告、数据留在你自己手里，自动适配亮暗外观和华为平板双栏。平时能打字或按住说话帮你记取件码、调手机开关、在后台小屏替你翻软件查信息；连上家里电脑后，无论是插数据线、连 Wi-Fi、开个人热点，还是出门用 4G/5G 加密直连，全程都在手机原生界面里顺手操控电脑上的各种 AI 软件，并同步同一份记忆。
+一个免 Root、无广告的安卓随身 AI 助手（自动适配亮暗外观与华为平板双栏）。离了电脑就能在手机里独立运行，连上电脑还能随时接管电脑上的 AI 对话和文件。
 
-[在线网页体验（不用安装）](https://weiqiluo-hias.github.io/ShellMind/) ｜ [下载安卓安装包（.apk）](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) ｜ [新手图文教程](./docs/BEGINNER_GUIDE_ZH.md) ｜ [English](./README_EN.md)
+[下载最新正式版 APK](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) ｜ [在线交互演示（不用安装）](https://weiqiluo-hias.github.io/ShellMind/) ｜ [3 分钟新手上手指南](./docs/BEGINNER_GUIDE_ZH.md) ｜ [配套电脑端（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) ｜ [English](./README_EN.md)
 
-第一次打开 GitHub 不会下载？点页面右侧的「Releases」（手机浏览器往下翻就能看到），点开最新版本里的 `.apk` 文件下载安装即可。不要点绿色的「Code -> Download ZIP」，那是给开发者看的源码包，手机装不上。
-
----
-
-## 装完不用翻教程，不懂直接问 App 里的 AI
-
-打开 ShellMind 首页，画面干净得只有顶部状态栏、中间对话区和底部输入框。刚装好还没连电脑也没填密钥时，可以直接点底部的「先体验离线演示」30 秒看懂完整用法，或者直接试着让它记个取件码、整理笔记；一旦连上电脑或填好模型密钥（就是各家 AI 平台发给你的专属接入密码 / API Key；如果连电脑一起用，手机上完全不用填），里面的 AI 会主动问你平时最常用什么、最烦什么琐事，按你的习惯只把真正用得上的功能摆到眼前。
+装完不知道怎么配，直接打字问 App 里的 AI 就行（哪怕还没填密钥、也没连电脑，内置离线引导也会一步步带你点）。第一次用 GitHub 下载直接点上面的正式版 APK 链接，进页面往下拉找到 `.apk` 文件安装即可，不要点绿色的 `Code -> Download ZIP`（那是源码包，手机装不上）。
 
 ---
 
-## 装到手机上能帮你干什么
+## ShellMind 能帮你干什么（v4.3.8）
 
-- **纯原生手机界面直连电脑，在家出门都不缩屏**  
-  连接电脑时全程在 ShellMind 专为单手竖屏设计的界面里聊天和拍板，不再跳转缩小成蚂蚁字的电脑网页。支持保存多台电脑并随时切换：插数据线、连同一 Wi-Fi 或手机开个人热点给电脑连时自动发现直连；出门切 4G/5G 自动切到端到端加密直连，不经第三方保存你的对话。连上电脑后，点顶部即可自由切换这台电脑上已经接入的任意 AI 软件或工具。
-- **把电脑的进度和待确认事项推到手机上**  
-  离开电脑座位也不用干等：长任务进展会静默显示在手机通知栏，遇到需要你点头拍板或试听确认的步骤（比如音场调节每轮听感确认、代码改动放行），手机直接弹出「待你拍板」一键选择卡片；如果你已经在电脑上点过确认，手机上的旧提醒会自动静默消失。
-- **后台小屏自动查软件，自带纯离线中文识字**  
-  查比价、翻列表时，可以在后台小屏自动翻页提炼纯文本，不打断你正常刷手机；遇到纯图片、图表或常规方式读不到文字的页面，会自动用内置的免费离线中文识字提取文字和位置（国内无谷歌框架、完全断网也能用），不再反复上传几十张大图耗流量。遇到登录、验证码或最终付款界面一定会停手交给你本人。
-- **银行与游戏两级真隐身保护**  
-  1 级不用额外权限，随时点设置里的「立即一键隐身」或下拉快捷开关即可暂停后台辅助和连电脑调试状态，避免被银行或游戏软件误判；2 级在自愿开启「使用情况访问」后，打开银行、支付或游戏软件时自动隐身，切回普通软件再恢复。
-- **离线记取件码、控手机与系统分享直投**  
-  说一句「帮我记个取件码：菜鸟驿站 4-2-1088」，断网也能存进左滑抽屉的「临时备忘」，随时问「我的取件码是多少」离线秒答；调亮度、开手电筒、静音、开勿扰本地立刻生效并可撤回。在微信、小红书、浏览器点系统「分享」给 ShellMind，半秒就能存进备忘或转给电脑处理。
-- **电脑手机共用一份记忆，应用内一键安全更新**  
-  连上电脑上的 [外骨骼](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) 后，电脑总结的长期习惯自动带到手机，回复参考了哪条记忆会在下方标出出处，点开就能看原文或一键「标过时」。后续发新版时，直接在抽屉「设置 → 关于与更新」点「检查更新」，自动核对安装包完整未被篡改后直接覆盖升级，不丢记录。
+打开 App 底部是四个清爽分页：**助理**（日常对话与随身办事）、**群聊**（电脑端原会话直聊与项目群）、**百宝箱**（离线识字、后台副屏、备忘与电脑文件）、**我的**（模型密钥、配对连接与正式版更新）。
+
+### 1. 免 Root 安卓独立随身 AI 大脑（离了电脑也能单独用）
+
+- **直连主流模型，密钥只留在自己手机里**：打开左滑抽屉或「我的」→「设置」→「手机独立模型与密钥」，支持 DeepSeek、Gemini、豆包、硅基流动、通义千问、OpenRouter 及任意 OpenAI 兼容服务。填好密钥后会先做免费只读验证，测通再保存，密钥由安卓系统密钥库加密存放在本机（不上传云端备份），随时可一键移除。
+- **多模态发图、发 PDF、语音对话与原图查看**：对话框左下角「+」随时拍照识图、从相册选图或附 PDF/文档，气泡内直接呈现圆角高清缩略图，点开即可全屏双指缩放看原图；支持按住说话与连续语音对话，断网时也能离线拍照提取中文文字、整理零碎笔记、记取件码和开手电筒/勿扰模式。
+- **个人习惯备忘与随时掌控隐私边界**：说一句「帮我记个取件码：菜鸟驿站 4-2-1088」断网就能存进「临时备忘」，个人习惯记在「我记住的事」里；涉及敏感内容直接说「别传到网上」或「仅本机处理」，系统会在出口物理拦截外发（附带图片自动改走本机离线识字）；任务中途随时说「停一下」或「我来」就会立刻停手交给你。
+
+### 2. 后台隐身副屏跨软件跑腿 + 统一视觉识字点击
+
+- **不抢主屏，拔线切 4G/5G 照常跑**：在「设置」→「后台副屏与无线调试」启动后台副屏后，查价格、翻列表可以在后台静默完成，不打断你正常刷手机。后台副屏启动后运行在手机本地，拔掉数据线、断开 Wi-Fi 切纯 4G/5G 照常运行（只有重启手机或手动隐身停服后想免电脑重新唤醒，才需临时连一下任意 Wi-Fi 点一次免码唤醒，或插数据线授信一次）。
+- **无障碍受限时自动视觉识字点击**：遇到微信、小程序或自绘界面拿不到无障碍控件时，主屏和副屏统一自动切入内置免费离线中文识字，直接读文字并按像素坐标点击、滑动或粘贴表单内容。
+- **游戏与银行软件一键隐身保护**：在「设置」→「隐私与隐身」里，随时可点「立即一键隐身」（或放进下拉快捷开关）立刻收起辅助与调试态；按需开启自动场景隐身后，切进银行、支付或游戏软件自动隐身，切回普通软件再恢复。遇到登录、验证码、指纹/面容或密码付款屏一定会停手交给你本人。
+
+### 3. 选配电脑端后的无缝协同（平权加分项）
+
+如果你电脑上同时装了配套的 [外骨骼（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)，在手机「设置」→「我的电脑」粘贴配对链接或扫一下，就能一次配好数据线、同 Wi-Fi、手机热点和出门 4G/5G 端到端加密直连（对话内容不经第三方留存）：
+
+- **随时看控电脑原会话与多模型切换**：在「群聊」分页直达电脑上的 `Antigravity`（反重力）、`Codex` 和 `DSH` 原会话，会话列表按真实标题、运行状态和活跃时间排序，运行中的对话自动置顶；在输入框左侧点「资料」可一次直传最多 8 份图片、PDF 或文本，发消息 0 毫秒即时上屏并显示实时思考活态反馈，气泡内直接看原图缩略图。
+- **项目群聊、电脑汇报与离线查回信**：在「群聊」里支持全员大群与「项目群聊」，点群成员可直接跳进对方原会话，返回时保留原位置与草稿；发完长任务不用一直守着，离开聊天页后可在「原会话回信」查收正式答复，阶段进展与待确认事项也会汇总到「电脑汇报」并静音推送到通知栏。
+- **电脑文件直看与共享记忆**：点主界面左下角「+」→「电脑文件」（或在「百宝箱」进入），直接浏览电脑里的图片、PDF 与文档，图片和 PDF 支持应用内翻页预览并自动本地缓存最近 15 份，断开电脑也能离线回看；电脑总结的长期习惯自动同步到手机，每条回复参考了哪条记忆都会标明出处，点开即可核对或标过时。
+
+### 4. 清爽正式版体验与无损升级
+
+- 普通用户默认在「我的」→「关于与更新」只走正式版检查与 SHA-256 完整性校验，经系统安装页覆盖安装，不会丢失聊天记录、密钥、备忘或电脑配对。
+- 面向重度玩家或开发者的电脑端加密热推测试包（支持后台副屏在线时静默覆盖并自动重开新版，离线时平滑切系统安装页）已统一收纳到「开发者选项」，需要时在「关于与更新」里连续点击版本号 5 次即可开启。
 
 ---
 
-## 3 步开始用
+## 3 分钟装好开用
 
-1. 去右侧「Releases」下载最新 `.apk` 安装到安卓手机或平板（含华为平板）。升级新版直接覆盖安装即可，聊天记录和设置都会保留。
-2. 刚打开就可以直接点「先体验离线演示」，或者试着让它记个取件码、调手机开关。
-3. 按你的场景任选连接方式：
-   - **连家里电脑一起用（最推荐）**：在电脑上启动 [外骨骼](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)，复制配对链接，到手机里点顶部状态栏 →「粘贴配对链接」就能一次配好有线、局域网、热点和 4G 加密直连；如果手机和电脑正连着同一 Wi-Fi 或个人热点，直接点一下发现到的电脑或互输 6 位码也能连上。
-   - **手机单独用**：左滑抽屉 → 底部「设置」→「进阶选项」→「手机独立模型与密钥」，粘贴你的模型密钥，会自动识别厂商并填好地址（密钥仅保存在你手机本地）。
+1. **下载安装**：点页面顶部的 [下载最新正式版 APK](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest)，下载最新 `.apk` 安装到 Android 8.0 及以上的手机或平板（含华为平板）。以后升级直接覆盖安装即可，不用先卸载。
+2. **填一个模型 Key 立刻开用**：刚装好就可以先试离线记取件码、拍图提字或调系统开关；想用 AI 对话时，点底部「我的」→「手机独立模型与密钥」，选一家常用服务商粘贴密钥，点「测通并保存」就能直接当随身 AI 用。哪里不会点，直接在首页打字问它就行。
+3. **按需解锁进阶玩法**：
+   - 想让 AI 在后台不抢屏帮你翻软件：打开「我的」→「后台副屏与无线调试」，按界面里的 3 步提示操作即可。
+   - 想出门随时看控家里电脑的 AI 和文件：在电脑启动 [外骨骼（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) 复制配对链接，到手机「我的」→「我的电脑」粘贴即可连上。
 
 ---
 
-## 相关资料与配套项目
+## 相关文档
 
-- 配套电脑端项目：[外骨骼（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)（[在线体验](https://weiqiluo-hias.github.io/dsh-exoskeleton/)）
-- [新手图文教程](./docs/BEGINNER_GUIDE_ZH.md) · [完整更新日志](./CHANGELOG.md) · [电脑与其他 AI 接入说明](./AI_SETUP.md) · [一页式架构定位地图](./docs/ARCHITECTURE_MAP.md)
+- [3 分钟新手上手指南](./docs/BEGINNER_GUIDE_ZH.md)
+- [完整更新日志](./CHANGELOG.md)
+- [电脑与任意 MCP AI 接入说明](./AI_SETUP.md)
+- [配套电脑端：外骨骼（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)（[在线演示](https://weiqiluo-hias.github.io/dsh-exoskeleton/)）
 
 ---
 
 <details>
-<summary>开发者架构、协议与编译说明（程序员点击展开）</summary>
+<summary>开发者架构、目录与源码编译说明（程序员点击展开）</summary>
 
-1. **五态自动路由与端到端加密直连**：
-   - `ConnectionStateEngine` 与 `ExoRemoteClient` 按 `USB_DIRECT > LAN_WIFI(含个人热点) > REMOTE_TUNNEL(exo-e2ee-v1) > LOCAL_AI > OFFLINE` 自动择优；只读 `GET` 超时允许切路重试，有副作用 `POST` 发出后遇未知超时绝不盲重放。
-   - `ExoE2eeCrypto` 使用标准 `javax.crypto` 实现 `AES-256-GCM`（12B IV + 128-bit AuthTag + 请求/响应独立 AAD + ±5 分钟防重放）与 `exo://pair?v=1&d=...` 深链导入；`ExoHostProfileStore` 支持多主机档案与动态拉取 `/api/exoskeleton/mobile/hosts`（零硬编码宿主）。
-   - 支持 UDP `8956` 局域网与个人热点广播零延迟发现，已保存主机自动合并新网段地址并静默重连。
-2. **后台小屏采数、离线中文 OCR 与两级隐身**：
-   - `LocalOcrEngine` 定义可插拔 `OcrProvider` 接口，默认内置 `com.google.mlkit:text-recognition-chinese:16.0.1`（随包离线模型、Apache-2.0、零 GMS 联网依赖），接入 `BgVirtualDisplayManager` 的 `bg_snapshot` 与 `bg_scroll_collect` 在 0 节点页面自动提字与坐标去重；敏感银行/支付/密码页物理禁采禁 OCR。
-   - `AutoStealthGuard` 提供 1 级零权限手动真隐身与 2 级 `PACKAGE_USAGE_STATS` 自动场景隐身。
-3. **驻留 AI 自控原语、持续进度通知、离线演示与自更新**：
-   - `CommandCoordinator` 提供 `StepLoopGuard`（默认 64 步大上限 + 连续重复停滞熔断 + 无工具优雅汇总收口）与通用声明式 `shellmind_control` 自控原语；
-   - `ExoNotificationSync` 提供静音低打扰 `setProgress` 持续进度条及基于 `recentlyResolvedApprovals` 的跨端自动撤回；
-   - `AppSelfUpdater` + `UpdateApkProvider` 实现 GitHub Release 拉取、`SHA256SUMS.txt` 逐字节校验与覆盖安装；`OfflineDemoController` 提供内存隔离免配置体验。
-4. **从源码编译**（JDK 17、Android SDK 35、Gradle 8.7）：
-   ```bash
-   ./gradlew testDebugUnitTest assembleDebug assembleRelease
-   ```
-   完整代码定位见 [`docs/ARCHITECTURE_MAP.md`](./docs/ARCHITECTURE_MAP.md) 与 [`docs/KNOWLEDGE_BASE.md`](./docs/KNOWLEDGE_BASE.md)。
+### 核心架构与工程约束
+- **五态路由与防错护栏**：`ConnectionStateEngine` 与 `ExoRemoteClient` 按 `USB_DIRECT > LAN_WIFI(含个人热点) > REMOTE_TUNNEL(exo-e2ee-v1) > LOCAL_AI > OFFLINE` 自动择优；只读 `GET` 超时允许切路重试，有副作用 `POST` 发出后遇未知超时绝不盲重放。
+- **密钥与边界硬隔离**：`SecureCredentialStore` 基于 Android Keystore AES-256-GCM 加密存放模型密钥（位于 `getNoBackupFilesDir()`，不参与云备份）；`AiBootstrapCoordinator` 使用递增 `attemptId` 隔离候选配置与免费只读探活；`ExecutionGuard` 在网络出口实施 `localOnly` 硬锁与人工接管 `CancellationToken` 强取消。
+- **统一视觉识字与触控底座**：`UnifiedScreenEngine` 统一主屏与后台虚拟副屏的「无障碍语义树优先 + 离线中文 `LocalOcrEngine` 像素坐标兜底 + 同屏缓存 + Shizuku/无障碍触控」，并对支付/指纹/密码屏实施全链路物理拦截。
+- **多模态 Harness 与更新分轨**：`ChatAttachmentMedia`、`RemoteAttachmentStore` 与 `RemoteConversationState` 支撑本地/远程多模态持久化与 0ms 乐观气泡去重融合；普通用户默认走 `AppSelfUpdater` 正式版 SHA-256 校验更新，开启「开发者选项」后解锁 `PairedUpdate` + `PairedSilentInstaller` 端到端加密双轨同签热推（`sm_shz_hub` 在线时静默覆盖自启，受限时降级 Android 12+ `PackageInstaller`）。
+- **自动化防漂移门禁**：`ProductTruthRegistry` 与 `ProductTruthAntiDriftTest` 守卫界面锚点、Agent 引导与公开文档同步。
+
+### 目录速览
+- `app/src/main/java/io/github/shellmind/`：纯 Java 原生 Android 客户端源码
+- `app/src/test/java/io/github/shellmind/`：JVM 单元测试与防漂移门禁套件
+- `docs/ARCHITECTURE_MAP.md`：一页式核心垂线定位地图
+- `docs/KNOWLEDGE_BASE.md`：工程哲学与免 Root 安卓实战避坑手册
+- `docs/demo/index.html`：纯前端零依赖交互演示页（发布至 GitHub Pages）
+
+### 从源码编译（JDK 17、Android SDK 35、Gradle 8.7）
+```bash
+./gradlew testDebugUnitTest assembleDebug assembleRelease
+```
 
 </details>
 

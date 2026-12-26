@@ -199,25 +199,25 @@ public class ShellMindV4Test {
     public void themeManagerV4PalettesAndUiModeResolutionMatchDesignSpec() {
         ThemeManager light = ThemeManager.resolveForUiMode(ThemeManager.MODE_SYSTEM, false);
         assertFalse(light.isDark);
-        assertEquals("#FFFFFF", light.bg);
-        assertEquals("#F7F7F8", light.surface);
-        assertEquals("#F2F3F5", light.inputBg);
-        assertEquals("#111214", light.textPrimary);
-        assertEquals("#666A73", light.textSecondary);
-        assertEquals("#E6E8EC", light.border);
-        assertEquals("#111214", light.primaryBtnBg);
+        assertEquals("#F7F7F5", light.bg);
+        assertEquals("#FFFFFF", light.surface);
+        assertEquals("#F1F0EA", light.inputBg);
+        assertEquals("#1E201E", light.textPrimary);
+        assertEquals("#646A65", light.textSecondary);
+        assertEquals("#E5E4DF", light.border);
+        assertEquals("#1F6F5B", light.primaryBtnBg);
         assertEquals("#FFFFFF", light.primaryBtnFg);
 
         ThemeManager dark = ThemeManager.resolveForUiMode(ThemeManager.MODE_SYSTEM, true);
         assertTrue(dark.isDark);
-        assertEquals("#111215", dark.bg);
-        assertEquals("#181A1F", dark.surface);
-        assertEquals("#1F2228", dark.inputBg);
-        assertEquals("#F2F3F5", dark.textPrimary);
-        assertEquals("#8D93A0", dark.textSecondary);
-        assertEquals("#272B33", dark.border);
-        assertEquals("#F2F3F5", dark.primaryBtnBg);
-        assertEquals("#111215", dark.primaryBtnFg);
+        assertEquals("#141716", dark.bg);
+        assertEquals("#1D211F", dark.surface);
+        assertEquals("#252B28", dark.inputBg);
+        assertEquals("#ECEEEB", dark.textPrimary);
+        assertEquals("#99A39E", dark.textSecondary);
+        assertEquals("#2E3532", dark.border);
+        assertEquals("#3BA387", dark.primaryBtnBg);
+        assertEquals("#0E1412", dark.primaryBtnFg);
 
         // 显式模式覆盖系统 uiMode
         assertFalse(ThemeManager.resolveForUiMode(ThemeManager.MODE_LIGHT, true).isDark);
@@ -247,8 +247,8 @@ public class ShellMindV4Test {
 
         String demoHtml = readRepoFile("docs/demo/index.html");
         assertFalse("docs/demo/index.html must have zero color emoji", MonoIcons.containsColorEmoji(demoHtml));
-        assertTrue("docs/demo/index.html must align with ShellMind 4.0 light palette", demoHtml.contains("#F7F7F8"));
-        assertTrue("docs/demo/index.html must align with ShellMind 4.0 dark palette", demoHtml.contains("#111215"));
+        assertTrue("docs/demo/index.html must align with ShellMind 4.3 warm-paper light palette", demoHtml.contains("#F7F7F5"));
+        assertTrue("docs/demo/index.html must align with ShellMind 4.3 dark palette", demoHtml.contains("#141716"));
 
         String manifestXml = readMainFile("AndroidManifest.xml");
         assertTrue("Manifest must support ACTION_SEND share intake", manifestXml.contains("android.intent.action.SEND"));

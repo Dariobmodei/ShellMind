@@ -190,6 +190,87 @@ public class HarnessSessionStore {
         }
     }
 
+    public static class Attachment {
+        public static final String KIND_IMAGE = "image";
+        public static final String KIND_AUDIO = "audio";
+        public static final String KIND_PDF = "pdf";
+        public static final String KIND_FILE = "file";
+
+        public final String kind;
+        public final String localPath;
+        public final String displayName;
+        public final long sizeBytes;
+
+        public Attachment(String kind, String localPath, String displayName, long sizeBytes) {
+            this.kind = normalizeKind(kind);
+            this.localPath = localPath != null ? localPath.trim() : "";
+            this.displayName = displayName != null ? displayName.trim() : "";
+            this.sizeBytes = Math.max(0L, sizeBytes);
+        }
+
+        public static String normalizeKind(String raw) {
+            if (raw == null) return KIND_FILE;
+            String low = raw.trim().toLowerCase(Locale.ROOT);
+            if (KIND_IMAGE.equals(low)) return KIND_IMAGE;
+            if (KIND_AUDIO.equals(low)) return KIND_AUDIO;
+            if (KIND_PDF.equals(low)) return KIND_PDF;
+            return KIND_FILE;
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("kind", kind);
+                obj.put("localPath", localPath);
+                obj.put("displayName", displayName);
+                obj.put("sizeBytes", sizeBytes);
+            } catch (Throwable ignored) {}
+            return obj;
+        }
+
+        public static Attachment fromJson(JSONObject obj) {
+            if (obj == null) return null;
+            String path = obj.optString("localPath", "").trim();
+            String name = obj.optString("displayName", "").trim();
+            String kind = obj.optString("kind", KIND_FILE).trim();
+            long size = Math.max(0L, obj.optLong("sizeBytes", 0L));
+            if (path.isEmpty() && name.isEmpty()) return null;
+            return new Attachment(kind, path, name, size);
+        }
+
+        public static JSONArray toJsonArray(List<Attachment> list) {
+            JSONArray arr = new JSONArray();
+            if (list == null) return arr;
+            for (Attachment att : list) {
+                if (att != null) arr.put(att.toJson());
+            }
+            return arr;
+        }
+
+        public static List<Attachment> fromJsonArray(JSONArray arr) {
+            if (arr == null || arr.length() == 0) return Collections.emptyList();
+            List<Attachment> out = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                Attachment att = fromJson(arr.optJSONObject(i));
+                if (att != null) out.add(att);
+            }
+            return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
+        }
+
+        public static String formatSize(long bytes) {
+            if (bytes <= 0L) return "";
+            if (bytes < 1024L) return bytes + " B";
+            if (bytes < 1024L * 1024L) {
+                return Math.max(1L, Math.round(bytes / 1024.0)) + " KB";
+            }
+            return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+
+        public Attachment copy() {
+            return new Attachment(kind, localPath, displayName, sizeBytes);
+        }
+    }
+
     public static class TimelineEvent {
         public String type;
         public long ts;
@@ -198,14 +279,28 @@ public class HarnessSessionStore {
         public boolean ok;
         public JSONObject checkpoint;
         public JSONObject metaJson;
+        public List<Attachment> attachments = Collections.emptyList();
 
         public TimelineEvent() {}
 
         public TimelineEvent(String type, long ts, String title, String body, boolean ok, JSONObject checkpoint) {
-            this(type, ts, title, body, ok, checkpoint, null);
+            this(type, ts, title, body, ok, checkpoint, null, null);
         }
 
         public TimelineEvent(String type, long ts, String title, String body, boolean ok, JSONObject checkpoint, JSONObject metaJson) {
+            this(type, ts, title, body, ok, checkpoint, metaJson, null);
+        }
+
+        public TimelineEvent(
+                String type,
+                long ts,
+                String title,
+                String body,
+                boolean ok,
+                JSONObject checkpoint,
+                JSONObject metaJson,
+                List<Attachment> attachments
+        ) {
             this.type = type != null ? type : TYPE_SYSTEM;
             this.ts = ts;
             this.title = title != null ? title : "";
@@ -213,6 +308,11 @@ public class HarnessSessionStore {
             this.ok = ok;
             this.checkpoint = checkpoint;
             this.metaJson = metaJson;
+            this.attachments = copyAttachmentList(attachments);
+        }
+
+        public boolean hasAttachments() {
+            return attachments != null && !attachments.isEmpty();
         }
 
         public FailureMeta getFailureMeta() {
@@ -234,6 +334,9 @@ public class HarnessSessionStore {
                 }
                 if (metaJson != null) {
                     obj.put("metaJson", metaJson);
+                }
+                if (attachments != null && !attachments.isEmpty()) {
+                    obj.put("attachments", Attachment.toJsonArray(attachments));
                 }
             } catch (Throwable ignored) {}
             return obj;
@@ -258,8 +361,18 @@ public class HarnessSessionStore {
                     } catch (Throwable ignored) {}
                 }
             }
+            ev.attachments = Attachment.fromJsonArray(obj.optJSONArray("attachments"));
             return ev;
         }
+    }
+
+    private static List<Attachment> copyAttachmentList(List<Attachment> src) {
+        if (src == null || src.isEmpty()) return Collections.emptyList();
+        List<Attachment> out = new ArrayList<>(src.size());
+        for (Attachment att : src) {
+            if (att != null) out.add(att.copy());
+        }
+        return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
     }
 
     private static class IndexState {
@@ -345,11 +458,25 @@ public class HarnessSessionStore {
     }
 
     public static void appendTimelineEvent(Context ctx, String sessionId, String type, String title, String body, boolean ok, JSONObject checkpoint) {
-        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, null);
+        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, null, null);
     }
 
     public static void appendTimelineEvent(Context ctx, String sessionId, String type, String title, String body, boolean ok, JSONObject checkpoint, JSONObject metaJson) {
-        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, metaJson);
+        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, metaJson, null);
+    }
+
+    public static void appendTimelineEvent(
+            Context ctx,
+            String sessionId,
+            String type,
+            String title,
+            String body,
+            boolean ok,
+            JSONObject checkpoint,
+            JSONObject metaJson,
+            List<Attachment> attachments
+    ) {
+        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, metaJson, attachments);
     }
 
     public static void appendFailureCardEvent(Context ctx, String sessionId, FailureMeta meta) {
@@ -559,7 +686,7 @@ public class HarnessSessionStore {
             boolean ok,
             JSONObject checkpoint
     ) {
-        appendTimelineEvent(rootDir, sessionId, type, title, body, ok, checkpoint, null);
+        appendTimelineEvent(rootDir, sessionId, type, title, body, ok, checkpoint, null, null);
     }
 
     public static synchronized void appendTimelineEvent(
@@ -572,6 +699,20 @@ public class HarnessSessionStore {
             JSONObject checkpoint,
             JSONObject metaJson
     ) {
+        appendTimelineEvent(rootDir, sessionId, type, title, body, ok, checkpoint, metaJson, null);
+    }
+
+    public static synchronized void appendTimelineEvent(
+            File rootDir,
+            String sessionId,
+            String type,
+            String title,
+            String body,
+            boolean ok,
+            JSONObject checkpoint,
+            JSONObject metaJson,
+            List<Attachment> attachments
+    ) {
         ensureDir(rootDir);
         IndexState state = loadIndex(rootDir);
         SessionMeta meta = findSession(state, sessionId);
@@ -580,7 +721,7 @@ public class HarnessSessionStore {
         }
 
         long now = System.currentTimeMillis();
-        TimelineEvent ev = new TimelineEvent(type, now, title, body, ok, checkpoint, metaJson);
+        TimelineEvent ev = new TimelineEvent(type, now, title, body, ok, checkpoint, metaJson, attachments);
         File sessionDir = new File(rootDir, meta.id);
         ensureDir(sessionDir);
         File timelineFile = new File(sessionDir, TIMELINE_FILE);
@@ -596,10 +737,17 @@ public class HarnessSessionStore {
         meta.updatedAt = now;
 
         if (TYPE_USER.equals(type)) {
-            autoTitleIfPlaceholder(meta, body);
+            autoTitleIfPlaceholder(meta, body, ev.attachments);
         }
         if (TYPE_USER.equals(type) || TYPE_ASSISTANT.equals(type) || TYPE_FAST_REFLEX.equals(type)) {
             appendSearchSnippet(meta, body);
+            if (ev.hasAttachments()) {
+                for (Attachment att : ev.attachments) {
+                    if (att != null && att.displayName != null && !att.displayName.isEmpty()) {
+                        appendSearchSnippet(meta, att.displayName);
+                    }
+                }
+            }
         }
 
         saveIndex(rootDir, state);
@@ -874,6 +1022,16 @@ public class HarnessSessionStore {
                 heading = "### 系统提示" + formatEventTitleSuffix(ev.title, "系统提示");
             }
             sb.append(heading).append(" (`").append(tsStr).append("`)\n\n");
+            if (ev.hasAttachments()) {
+                for (Attachment att : ev.attachments) {
+                    if (att == null) continue;
+                    String label = !att.displayName.isEmpty() ? att.displayName : att.kind;
+                    String sizeLabel = Attachment.formatSize(att.sizeBytes);
+                    sb.append("> 附件：").append(label);
+                    if (!sizeLabel.isEmpty()) sb.append(" (").append(sizeLabel).append(")");
+                    sb.append("\n\n");
+                }
+            }
             if (ev.body != null && !ev.body.trim().isEmpty()) {
                 if (TYPE_TOOL.equals(type) && ev.body.length() > 800) {
                     sb.append(ev.body, 0, 800).append("\n…(已截断)\n\n");
@@ -1112,10 +1270,20 @@ public class HarnessSessionStore {
         meta.searchSnippet = merged;
     }
 
-    private static void autoTitleIfPlaceholder(SessionMeta meta, String body) {
+    private static void autoTitleIfPlaceholder(SessionMeta meta, String body, List<Attachment> attachments) {
         if (meta == null || !isPlaceholderTitle(meta.title)) return;
         String autoTitle = deriveAutoTitle(body);
-        if (!autoTitle.isEmpty() && !isPlaceholderTitle(autoTitle)) {
+        if ((autoTitle == null || autoTitle.isEmpty()) && attachments != null && !attachments.isEmpty()) {
+            Attachment first = attachments.get(0);
+            if (first != null) {
+                if (Attachment.KIND_IMAGE.equals(first.kind)) {
+                    autoTitle = "图片问答";
+                } else if (Attachment.KIND_PDF.equals(first.kind) || Attachment.KIND_FILE.equals(first.kind)) {
+                    autoTitle = !first.displayName.isEmpty() ? deriveAutoTitle(first.displayName) : "文件问答";
+                }
+            }
+        }
+        if (autoTitle != null && !autoTitle.isEmpty() && !isPlaceholderTitle(autoTitle)) {
             meta.title = autoTitle;
         }
     }

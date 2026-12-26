@@ -25,9 +25,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -202,15 +203,31 @@ public final class LocalOcrEngine {
     private static final OcrProvider DEFAULT_PROVIDER = new MlKitChineseOcrProvider();
     private static volatile OcrProvider activeProvider = DEFAULT_PROVIDER;
 
+    public static final int MAX_OCR_THREADS = 2;
+    private static final int OCR_QUEUE_CAPACITY = 16;
     private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
-    private static final ExecutorService OCR_EXECUTOR = Executors.newCachedThreadPool(new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "sm-local-ocr-" + WORKER_SEQ.getAndIncrement());
-            t.setDaemon(true);
-            return t;
-        }
-    });
+    private static final ExecutorService OCR_EXECUTOR = createBoundedOcrExecutor();
+
+    private static ExecutorService createBoundedOcrExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1,
+                MAX_OCR_THREADS,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(OCR_QUEUE_CAPACITY),
+                new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "sm-local-ocr-" + WORKER_SEQ.getAndIncrement());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.CallerRunsPolicy()
+        );
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     private LocalOcrEngine() {}
 

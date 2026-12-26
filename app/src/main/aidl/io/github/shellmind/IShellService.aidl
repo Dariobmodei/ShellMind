@@ -10,4 +10,5 @@ interface IShellService {
     String getBgDisplayDiag() = 6;
     int getBgDisplayWidth() = 7;
     int getBgDisplayHeight() = 8;
+    String captureDisplayJpegBase64(int displayId, int maxSide, int quality) = 9;
 }
